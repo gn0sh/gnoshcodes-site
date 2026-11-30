@@ -52,7 +52,8 @@
 .readme{margin-top:40px;max-width:36em;font-size:17.5px;line-height:1.55}
 
 /* models: a photo of the real print beside the words */
-.also{margin-top:18px;font-size:clamp(17px,1.4vw,19px);line-height:1.5;max-width:30em}
+.also{color:#F3E9D3;margin-top:18px;font-size:clamp(17px,1.4vw,19px);line-height:1.5;max-width:30em}
+.also .tlink{color:#fff;text-decoration-color:#E8702A}
 .models{position:relative;background:var(--grain),var(--surface-sunk);color:var(--ink);padding:88px 0 104px;border-top:var(--rule) solid var(--line-strong)}
 .model{display:grid;gap:28px;margin-top:54px;padding:22px;border-radius:var(--radius-md);background:var(--surface);box-shadow:var(--shadow-card)}
 @media(min-width:900px){.model{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:40px;padding:32px;align-items:center}}
