@@ -64,7 +64,7 @@
 .model .one{margin-bottom:18px}
 .model .needs{margin-top:14px}
 [data-theme="dark"] .model-shots img{filter:brightness(.9)}
-@media(max-width:519px){.model-shots{grid-template-columns:minmax(0,1fr)}.shot-side{display:none}.model .btn{font-size:17px;letter-spacing:.04em}}
+@media(max-width:519px){.model-shots{grid-template-columns:minmax(0,1fr)}.model-shots .shot-side{display:none}.model .btn{font-size:17px;letter-spacing:.04em}}
 @media(max-width:899px){.models{padding-top:64px;padding-bottom:84px}.model{margin-top:40px}}
 
 /* footer: the license and trademark lines sit above the credit, which stays the last line */
