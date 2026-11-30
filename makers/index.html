@@ -7,7 +7,7 @@
 <script>if(location.protocol==="http:"&&/(^|\.)gnoshcodes\.com$/.test(location.hostname))location.replace("https://"+location.host+location.pathname+location.search+location.hash)</script>
 <script>(function(){var m=window.matchMedia("(prefers-color-scheme: dark)"),r=document.documentElement;function s(){r.setAttribute("data-theme",m.matches?"dark":"light")}s();if(m.addEventListener)m.addEventListener("change",s)})()</script>
 <title>Free skills and models for Bambu Lab printers, from gnoshcodes</title>
-<meta name="description" content="Free skills that set up Bambu Studio print settings and check them before you print, on GitHub. And free models to print on MakerWorld: Tumbler Vault, a gift card puzzle box, and Plinth, a modular storage system.">
+<meta name="description" content="Free skills that set up Bambu Studio print settings and check them before you print, on GitHub. Plus free models on MakerWorld: Tumbler Vault and Plinth.">
 <meta name="theme-color" content="#0F1F3D">
 <link rel="canonical" href="https://gnoshcodes.com/makers/">
 <meta property="og:title" content="Free skills for Bambu Studio">
@@ -174,7 +174,9 @@
 
     <!-- PLINTH: before this PR leaves draft, (1) add Brian's real photos as img/plinth.webp (4:3, 1200x900)
          and img/plinth-drawer.webp (560x805), with alt text that says what is in each photo;
-         (2) replace PLINTH_STARTER_SETS_URL with the live "Plinth Starter Sets" MakerWorld link. -->
+         (2) replace both PHOTO PENDING alt texts with what each photo shows;
+         (3) replace PLINTH_STARTER_SETS_URL in BOTH places (button below and footer nav) with the live "Plinth Starter Sets" link.
+         Before merge: grep -rn "PLINTH_STARTER_SETS_URL\|PHOTO PENDING" makers/ must print nothing. -->
     <article class="model" aria-labelledby="plinth-h">
       <div class="model-shots">
         <img class="shot-main" src="img/plinth.webp" width="1200" height="900" loading="lazy" alt="PHOTO PENDING">
