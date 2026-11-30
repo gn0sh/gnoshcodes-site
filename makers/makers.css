@@ -23,7 +23,7 @@
 @media(min-width:700px){.card{padding:32px 32px 34px}}
 .card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;
   padding-bottom:14px;border-bottom:var(--rule) solid var(--line-strong);margin-bottom:18px}
-.card h3{font:900 clamp(29px,3vw,38px)/1 var(--font-display);letter-spacing:.01em;color:var(--ink);overflow-wrap:anywhere}
+.card h3,.model h3{font:900 clamp(29px,3vw,38px)/1 var(--font-display);letter-spacing:.01em;color:var(--ink);overflow-wrap:anywhere}
 .lines{display:grid;gap:10px}
 .lines li{position:relative;padding-left:22px;font-size:17px;line-height:1.5}
 .lines li::before{content:"";position:absolute;left:0;top:.55em;width:9px;height:9px;border-radius:2px;background:var(--accent)}
@@ -50,6 +50,19 @@
 .chip-coming{background:transparent;border-style:dashed;color:var(--ink-muted)}
 
 .readme{margin-top:40px;max-width:36em;font-size:17.5px;line-height:1.55}
+
+/* models: a photo of the real print beside the words */
+.also{margin-top:14px;font-size:clamp(17px,1.4vw,19px);line-height:1.5;max-width:30em}
+.models{position:relative;background:var(--grain),var(--surface-sunk);color:var(--ink);padding:88px 0 104px;border-top:var(--rule) solid var(--line-strong)}
+.model{display:grid;gap:28px;margin-top:54px;padding:22px;border-radius:var(--radius-md);background:var(--surface);box-shadow:var(--shadow-card)}
+@media(min-width:900px){.model{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:40px;padding:32px;align-items:start}}
+.model-shots{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.42fr);gap:12px;align-items:end}
+.model-shots img{display:block;width:100%;height:auto;border-radius:var(--radius-sm);background:#E9E4DA}
+.shot-main{aspect-ratio:4/3}
+.shot-side{aspect-ratio:560/805}
+.model .one{margin-bottom:18px}
+.model .needs{margin-top:14px}
+@media(max-width:899px){.models{padding-top:64px;padding-bottom:84px}.model{margin-top:40px}}
 
 /* footer: the license and trademark lines sit above the credit, which stays the last line */
 .foot .legal{flex:0 0 100%;display:grid;gap:8px;padding-bottom:18px;border-bottom:1.5px solid rgba(245,235,212,.22)}
