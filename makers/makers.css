@@ -54,7 +54,7 @@
 /* the Flashforge converter: one wide card, two columns of lines on wide screens */
 .convert{position:relative;background:var(--grain),var(--ground);color:var(--ink);padding:88px 0 104px;border-top:var(--rule) solid var(--line-strong)}
 @media(min-width:900px){.cards.solo{grid-template-columns:minmax(0,1fr)}}
-.card .one{margin-bottom:6px}
+.convert .card .one{margin-bottom:6px}
 .cols{display:grid;gap:0 36px}
 @media(min-width:900px){.cols{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .card .needs .tlink{color:inherit}
