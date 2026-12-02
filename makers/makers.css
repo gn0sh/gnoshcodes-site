@@ -51,6 +51,15 @@
 
 .readme{margin-top:40px;max-width:36em;font-size:17.5px;line-height:1.55}
 
+/* the Flashforge converter: one wide card, two columns of lines on wide screens */
+.convert{position:relative;background:var(--grain),var(--ground);color:var(--ink);padding:88px 0 104px;border-top:var(--rule) solid var(--line-strong)}
+@media(min-width:900px){.cards.solo{grid-template-columns:minmax(0,1fr)}}
+.card .one{margin-bottom:6px}
+.cols{display:grid;gap:0 36px}
+@media(min-width:900px){.cols{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.card .needs .tlink{color:inherit}
+@media(max-width:899px){.convert{padding-top:64px;padding-bottom:84px}}
+
 /* models: a photo of the real print beside the words */
 .also{color:#F3E9D3;margin-top:18px;font-size:clamp(17px,1.4vw,19px);line-height:1.5;max-width:30em}
 .also .tlink{color:#fff;text-decoration-color:#E8702A}
