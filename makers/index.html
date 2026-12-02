@@ -6,12 +6,12 @@
 <meta name="color-scheme" content="light dark">
 <script>if(location.protocol==="http:"&&/(^|\.)gnoshcodes\.com$/.test(location.hostname))location.replace("https://"+location.host+location.pathname+location.search+location.hash)</script>
 <script>(function(){var m=window.matchMedia("(prefers-color-scheme: dark)"),r=document.documentElement;function s(){r.setAttribute("data-theme",m.matches?"dark":"light")}s();if(m.addEventListener)m.addEventListener("change",s)})()</script>
-<title>Free skills and models for Bambu Lab printers, from gnoshcodes</title>
-<meta name="description" content="Free skills that set up Bambu Studio print settings and check them before you print, on GitHub. And Tumbler Vault, a free printable gift card puzzle box on MakerWorld.">
+<title>Free skills, tools and models for Bambu Lab printers, from gnoshcodes</title>
+<meta name="description" content="Free skills that set up Bambu Studio print settings and check them before you print, on GitHub. A free converter that turns a Bambu Studio file into a Flashforge project. And Tumbler Vault, a free printable gift card puzzle box on MakerWorld.">
 <meta name="theme-color" content="#0F1F3D">
 <link rel="canonical" href="https://gnoshcodes.com/makers/">
-<meta property="og:title" content="Free skills for Bambu Studio">
-<meta property="og:description" content="Set up Bambu Studio print settings and check them before you print. Free, MIT license, on GitHub.">
+<meta property="og:title" content="Free skills and tools for Bambu Studio">
+<meta property="og:description" content="Set up Bambu Studio print settings and check them before you print, or convert a Bambu Studio file for a Flashforge printer. Free, on GitHub.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://gnoshcodes.com/makers/">
 <meta property="og:site_name" content="gnoshcodes">
@@ -43,6 +43,7 @@
       </a>
       <nav class="nav" aria-label="Page links">
         <a href="#skills">Skills</a>
+        <a href="#flashforge">Flashforge</a>
         <a href="#models">Models</a>
         <a href="https://github.com/gn0sh/bambu-studio-settings">GitHub</a>
         <a href="../#tools">All tools</a>
@@ -68,7 +69,7 @@
           <li>MIT license</li>
           <li>On GitHub</li>
         </ul>
-        <p class="also">Also here: <a class="tlink" href="#models">Tumbler Vault</a>, a free gift card puzzle box to print.</p>
+        <p class="also">Also here: <a class="tlink" href="#flashforge">Bambu Studio to Flashforge</a>, a free file converter, and <a class="tlink" href="#models">Tumbler Vault</a>, a free gift card puzzle box to print.</p>
       </div>
     </div>
   </div>
@@ -138,6 +139,57 @@
   </div>
 </section>
 
+<section class="convert" id="flashforge" aria-labelledby="ff-h">
+  <div class="inner">
+    <div class="look-head">
+      <div>
+        <p class="kicker">For Flashforge printers</p>
+        <h2 class="big" id="ff-h">Bambu file. <span>Flashforge printer.</span></h2>
+      </div>
+      <p class="intro">Convert a Bambu Studio file for your Flashforge. Your file never leaves your computer.</p>
+    </div>
+
+    <ul class="cards solo">
+      <li class="card">
+        <div class="card-head">
+          <h3>Bambu Studio to Flashforge</h3>
+          <span class="chip chip-ready"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6.2 12.6 1.9 8.3l1.8-1.8 2.5 2.5 6.1-6.1 1.8 1.8z"/></svg>Free</span>
+        </div>
+        <p class="one">Turns a Bambu Studio project (.3mf) into one that opens in OrcaSlicer or Orca-Flashforge with your Flashforge printer, bed and filament already picked. Open it and press Slice.</p>
+        <div class="cols">
+          <div>
+            <h4>What carries over</h4>
+            <ul class="lines">
+              <li>Your models, every plate and each plate&rsquo;s layout, re-centered on the Flashforge bed.</li>
+              <li>Painted supports and seams.</li>
+              <li>Layer height, walls, top and bottom layers, infill, supports, brim and seam.</li>
+              <li>On purpose, not from Bambu: speeds, temperatures, G-code and the bed come from the Flashforge profile for your printer and filament.</li>
+            </ul>
+          </div>
+          <div>
+            <h4>Limits</h4>
+            <ul class="lines">
+              <li>OrcaSlicer and Orca-Flashforge only. FlashPrint can&rsquo;t read these settings.</li>
+              <li>One color only for now.</li>
+              <li>0.4&nbsp;mm nozzle profiles only.</li>
+              <li>Orca can&rsquo;t mix adaptive layer heights with tree supports, so it keeps the tree supports, uses even layers and tells you. The command line can keep adaptive layers instead.</li>
+              <li>Printers: Adventurer 5M, 5M Pro, A5, 3 and 4, AD5X, Guider 2s, 3 Ultra, 4 and 4 Pro, Artemis. PLA, PETG, ABS and TPU where Flashforge has a profile.</li>
+            </ul>
+          </div>
+        </div>
+        <p class="note"><b>Testing</b> Tested by slicing: every converted test file sliced in OrcaSlicer with every part inside the Flashforge bed. Real-printer testing in progress, so print something small first. If you try it, tell us what you saw on GitHub.</p>
+        <h4>Two ways to use it</h4>
+        <ol class="steps2">
+          <li>No install: download <code>web/index.html</code> from GitHub and open it in your browser. Drop in your .3mf, pick your printer and filament, and press Convert. It works offline.</li>
+          <li>Command line: run <code>bambu2ff.py</code> with Python&nbsp;3 and numpy.</li>
+        </ol>
+        <p class="get"><a class="btn" href="https://github.com/gn0sh/bambu-to-flashforge" aria-label="Get it on GitHub: Bambu Studio to Flashforge">Get it on GitHub <span class="arr" aria-hidden="true">&rarr;</span></a></p>
+        <p class="needs">License: AGPL-3.0. The printer and filament settings come from the Flashforge profiles in <a class="tlink" href="https://github.com/OrcaSlicer/OrcaSlicer">OrcaSlicer</a>, which is AGPL-3.0 too. Your original file is never changed.</p>
+      </li>
+    </ul>
+  </div>
+</section>
+
 <section class="models" id="models" aria-labelledby="models-h">
   <div class="inner">
     <div class="look-head">
@@ -179,8 +231,8 @@
 <footer class="foot">
   <div class="inner">
     <div class="legal">
-      <p>The skills: MIT license. Free to use, change and share; keep the copyright notice. Tumbler Vault: CC BY-NC-SA 4.0.</p>
-      <p>Telltile&trade; is a trademark of GNOSHCODES LLC. Bambu Lab and Bambu Studio are trademarks of Bambu Lab; not affiliated with or endorsed by Bambu Lab.</p>
+      <p>The skills: MIT license. Free to use, change and share; keep the copyright notice. Bambu Studio to Flashforge: AGPL-3.0, with settings from OrcaSlicer. Tumbler Vault: CC BY-NC-SA 4.0.</p>
+      <p>Telltile&trade; is a trademark of GNOSHCODES LLC. Bambu Lab and Bambu Studio are trademarks of Bambu Lab. Flashforge, FlashPrint and the printer names belong to Flashforge. OrcaSlicer belongs to its owners. Not affiliated with or endorsed by any of them.</p>
     </div>
     <a class="brand" href="../" aria-label="gnoshcodes home">
       <svg viewBox="0 0 64 64" aria-hidden="true" focusable="false"><use href="#hook" fill="#E8702A"/><use href="#ball" fill="#F5EBD4"/></svg>
@@ -188,6 +240,7 @@
     </a>
     <nav aria-label="Makers links">
       <a href="https://github.com/gn0sh/bambu-studio-settings">The skills on GitHub</a>
+      <a href="https://github.com/gn0sh/bambu-to-flashforge">The Flashforge converter on GitHub</a>
       <a href="https://makerworld.com/en/models/3714490-tumbler-vault-gift-card-puzzle-box">Tumbler Vault on MakerWorld</a>
       <a href="../">More from gnoshcodes</a>
     </nav>
