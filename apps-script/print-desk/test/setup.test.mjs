@@ -180,7 +180,15 @@ test('onOpen adds the Print desk menu (and never throws); sendNow runs tick', ()
   const h = fresh();
   h.fn('onOpen')({});
   assert.deepEqual(h.ui.menus, [
-    { name: 'Print desk', items: [{ caption: 'Send emails now', functionName: 'sendNow' }, { caption: 'Unlock the gate', functionName: 'unlockGate' }] },
+    {
+      name: 'Print desk',
+      items: [
+        { caption: 'Set up the desk', functionName: 'setupDesk' },
+        { caption: 'Set or change the PIN', functionName: 'changeDeskPin' },
+        { caption: 'Send emails now', functionName: 'sendNow' },
+        { caption: 'Unlock the gate', functionName: 'unlockGate' },
+      ],
+    },
   ]);
   h.run("SpreadsheetApp.getUi = function () { throw new Error('Specified permissions are not sufficient'); }");
   assert.doesNotThrow(() => h.fn('onOpen')({}));

@@ -1,7 +1,8 @@
 /**
  * Owner entry points: setup() (idempotent), unlockGate(), rotateLinkSecret(), sendNow(), onOpen() menu.
- * Brian runs setup from the Apps Script editor once after pasting the code, and again after any update; a
- * second run changes nothing. setup() never reads or writes PRINT_DESK_PIN.
+ * Brian runs setup from the Sheet (Print desk > Set up the desk, which is setupDesk in pin.gs) once after the code
+ * is pushed, and again after any update; a second run changes nothing. setup() never reads or writes
+ * PRINT_DESK_PIN: the only code that writes it is saveDeskPin (pin.gs), for the owner only.
  */
 
 function setup() {
@@ -174,13 +175,15 @@ function sendNow() {
 }
 
 /**
- * Sheet menu. The manifest has no script.container.ui scope (§12.1, S1 finding 14): if the menu can't be added
- * without it, nothing else depends on it, so a failure here is swallowed.
+ * Sheet menu (§12.2). Uses the script.container.ui scope (§12.1), which also lets setupDesk show the PIN dialog.
+ * Approval still uses the edit trigger (§11.2), so a failure here is swallowed.
  */
 function onOpen(e) {
   try {
     SpreadsheetApp.getUi()
       .createMenu('Print desk')
+      .addItem('Set up the desk', 'setupDesk')
+      .addItem('Set or change the PIN', 'changeDeskPin')
       .addItem('Send emails now', 'sendNow')
       .addItem('Unlock the gate', 'unlockGate')
       .addToUi();

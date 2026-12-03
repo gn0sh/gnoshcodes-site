@@ -381,6 +381,7 @@ export class FakeUi {
   constructor() {
     this.menus = [];
     this.alerts = [];
+    this.dialogs = [];
     this.ButtonSet = { OK: 'OK', OK_CANCEL: 'OK_CANCEL', YES_NO: 'YES_NO' };
     this.Button = { OK: 'OK', CANCEL: 'CANCEL', YES: 'YES', NO: 'NO' };
     this.nextAlertAnswer = 'OK';
@@ -391,6 +392,10 @@ export class FakeUi {
   alert(...args) {
     this.alerts.push(args.map(String));
     return this.nextAlertAnswer;
+  }
+  /** Records {title, html, width, height}; html is the HtmlOutput's content. */
+  showModalDialog(output, title) {
+    this.dialogs.push({ title: String(title), html: output.getContent(), width: output.width, height: output.height });
   }
 }
 

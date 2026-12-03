@@ -324,14 +324,58 @@ export function createScriptApp({ token = 'test-oauth-token' } = {}) {
   return { service, state, token };
 }
 
-export function createSession({ ownerEmail = 'owner@example.com', timeZone = 'America/Chicago' } = {}) {
+/**
+ * Session. The active user defaults to '' (anonymous web-app callers: Apps Script returns an empty email);
+ * state.activeEmail is the person at the keyboard when a menu item or the PIN dialog runs (h.setActiveUser).
+ */
+export function createSession({ ownerEmail = 'owner@example.com', timeZone = 'America/Chicago', activeEmail = '' } = {}) {
   const user = { getEmail: () => ownerEmail };
-  return {
+  const state = { activeEmail };
+  const service = {
     getEffectiveUser: () => user,
-    // Anonymous web-app callers: Apps Script returns an empty email for the active user.
-    getActiveUser: () => ({ getEmail: () => '' }),
+    getActiveUser: () => ({ getEmail: () => state.activeEmail }),
     getScriptTimeZone: () => timeZone,
   };
+  return { service, state };
+}
+
+/** HtmlService: createHtmlOutput only, enough for a modal dialog page; outputs are recorded in state.outputs. */
+export function createHtmlService() {
+  const state = { outputs: [] };
+  class HtmlOutput {
+    constructor(html) {
+      this.content = String(html ?? '');
+      this.title = '';
+      this.width = null;
+      this.height = null;
+    }
+    setTitle(t) {
+      this.title = String(t);
+      return this;
+    }
+    getTitle() {
+      return this.title;
+    }
+    setWidth(w) {
+      this.width = w;
+      return this;
+    }
+    setHeight(hgt) {
+      this.height = hgt;
+      return this;
+    }
+    getContent() {
+      return this.content;
+    }
+  }
+  const service = {
+    createHtmlOutput: (html) => {
+      const out = new HtmlOutput(html);
+      state.outputs.push(out);
+      return out;
+    },
+  };
+  return { service, state };
 }
 
 export function createConsole() {

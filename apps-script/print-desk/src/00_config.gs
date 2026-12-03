@@ -1,7 +1,8 @@
 /**
  * Print Desk: constants (architecture §5, §6, §8). Loaded first; every other file may use these.
  * Conventions: helpers end with "_" so they stay out of the editor's Run menu; only the entry points
- * (doGet, doPost, onOpen, setup, unlockGate, rotateLinkSecret, sendNow, tick, daily) are public.
+ * (doGet, doPost, onOpen, setup, setupDesk, changeDeskPin, saveDeskPin, unlockGate, rotateLinkSecret, sendNow,
+ * tick, daily, onOwnerEdit) are public.
  * Apps Script V8 has no Buffer, URL, TextEncoder, fetch or setTimeout: use Utilities and UrlFetchApp.
  */
 
@@ -80,7 +81,10 @@ const URI_LIVE_MAX = 100;
 
 const FIRST_TICKET = 1101;
 
-/** Script Property names (§5.1). PRINT_DESK_PIN is set by Brian only; code never writes it. */
+/**
+ * Script Property names (§5.1). PRINT_DESK_PIN is set by Brian only: the only code that writes it is saveDeskPin
+ * (pin.gs, the Sheet's PIN dialog), which refuses anyone but OWNER_EMAIL.
+ */
 const PROP = {
   PIN: 'PRINT_DESK_PIN',
   HMAC_SECRET: 'HMAC_SECRET',

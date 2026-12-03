@@ -31,7 +31,7 @@ Verified against Google's docs on 2026-12-03 unless marked.
 | F12 | Drive `about.get` is authorized by `drive.file`; it returns `storageQuota` (`limit`, `usage`, `usageInDriveTrash`) | [about.get](https://developers.google.com/workspace/drive/api/reference/rest/v3/about/get) | `daily` can check free space without a broader scope (§11) |
 | F13 | *Unverified:* an installable `onEdit` fires for edits made in the Sheets **mobile** apps | none | Checked in R1. If not, Brian approves from a computer; held rows show in the digest (§11.2) |
 | F15 | *Unverified:* in an installable on-edit trigger, `e.user.getEmail()` returns the editing user's address when the owner edits his own Sheet (Google documents `e.user` as available "depending on security restrictions") | none | `onOwnerEdit` signs only when it equals `OWNER_EMAIL`, so if it comes back blank nothing is signed (fail safe: held rows show in the digest). Checked in R1 with the desk reply typed on a computer |
-| F14 | *Unverified (M1 review #4; Google's docs couldn't be fetched from the build sandbox):* Drive REST calls through `UrlFetchApp` with `ScriptApp.getOAuthToken()` work in the script's default Cloud project without enabling the Drive API there; and whether adding the Drive advanced service (`enabledAdvancedServices`, which would enable it) adds any OAuth scope beyond §12.1 | none | **Decided after the M2 security review:** the manifest enables the Drive advanced service (§12.1) so Google turns the Drive API on for the script's project; the code still calls Drive REST through `UrlFetchApp`, never the `Drive.` object (a test checks), and `oauthScopes` stay exactly the six of §12.1 (a test checks). R1 checks it: the consent screen lists exactly those six; `setup()` creating the Drive folders is the first Drive call, and a `403` there (logged as `HTTP 403`) means adding the Drive service once in the editor (§16) |
+| F14 | *Unverified (M1 review #4; Google's docs couldn't be fetched from the build sandbox):* Drive REST calls through `UrlFetchApp` with `ScriptApp.getOAuthToken()` work in the script's default Cloud project without enabling the Drive API there; and whether adding the Drive advanced service (`enabledAdvancedServices`, which would enable it) adds any OAuth scope beyond §12.1 | none | **Decided after the M2 security review:** the manifest enables the Drive advanced service (§12.1) so Google turns the Drive API on for the script's project; the code still calls Drive REST through `UrlFetchApp`, never the `Drive.` object (a test checks), and `oauthScopes` stay exactly those of §12.1 (a test checks; seven since `script.container.ui` was added on 2026-12-03). R1 checks it: the consent screen lists exactly those; `setup()` creating the Drive folders is the first Drive call, and a `403` there (logged as `HTTP 403`) means adding the Drive service once in the editor (§16) |
 
 The `docs/platform-facts.md` file holds the same list for the repo.
 
@@ -91,7 +91,7 @@ The path is not a secret (the repo is public); the PIN and link keys are the con
 ### 5.1 Script Properties (Project Settings > Script properties)
 | Key | Set by | Value |
 |---|---|---|
-| `PRINT_DESK_PIN` | **Brian only** | the PIN, ≥ 6 characters and not weak (§7), else gate closed; 8+ characters or a short phrase recommended. Never logged, never returned |
+| `PRINT_DESK_PIN` | **Brian only**, through the Sheet's PIN dialog (`saveDeskPin`, owner only, §12.3) | the PIN, ≥ 6 characters and not weak (§7), else gate closed; 8+ characters or a short phrase recommended. Never logged, never returned |
 | `HMAC_SECRET` | `setup()` | 64 hex chars (SHA-256 of two `getUuid()` + time) |
 | `LINK_SECRET` | `setup()` | 64 hex chars, same method; `rotateLinkSecret()` replaces it (kills every link) |
 | `NEXT_TICKET` | `setup()` seeds `1101` | next number |
@@ -740,28 +740,39 @@ Giving the Lead (or any automated writer) write access again requires the parked
 ### 12.1 Manifest (`appsscript.json`)
 `"timeZone":"America/Chicago"`, `"runtimeVersion":"V8"`, `"webapp":{"executeAs":"USER_DEPLOYING","access":"ANYONE_ANONYMOUS"}`,
 `"oauthScopes"`: `spreadsheets.currentonly`, `drive.file`, `script.send_mail`, `script.external_request`,
-`script.scriptapp`, `userinfo.email` (all under `https://www.googleapis.com/auth/`), and
+`script.scriptapp`, `userinfo.email`, `script.container.ui` (all under `https://www.googleapis.com/auth/`), and
 `"dependencies":{"enabledAdvancedServices":[{"userSymbol":"Drive","serviceId":"drive","version":"v3"}]}` (F14: only so
 the Drive API is on for the script's project; added after the M2 security review). The code uses no `DriveApp`, no
 `GmailApp` and no `Drive.` advanced-service calls (a test checks; Drive goes through `drive.gs` REST). **Any change to this scope list needs a new `security-engineer` review first** (finding 14), including
-the §16 fallbacks: `spreadsheets` for `openById` (reaches every Sheet Brian has) and `script.container.ui` for the
-`onOpen` menu, which is added only if R1 shows the menu fails without it. Nothing security-relevant depends on the
-menu: approval uses the edit trigger (§11.2).
+the §16 fallback `spreadsheets` for `openById` (reaches every Sheet Brian has). `script.container.ui` (2026-12-03,
+pending that review) lets the bound script show the `onOpen` menu and the PIN dialog (§12.3) in this Sheet only; it
+grants no data access. Approval still uses the edit trigger (§11.2), not the menu.
 
 ### 12.2 Brian's setup (once; this is the production deploy, hard stop 1, done by Brian)
-README.md in `apps-script/print-desk/` carries these as numbered one-action steps:
+Default path (2026-12-03): a desktop setup script creates the Sheet-bound project with clasp, pushes and deploys it;
+then, in the Sheet, **Print desk > Set up the desk** (`setupDesk`: runs `setup()`, then the PIN dialog of §12.3) >
+Allow > type the PIN twice. README.md also keeps the manual path below as a developer fallback, with the PIN step
+done from the menu.
+Manual path, numbered one-action steps in README.md:
 create the Sheet "Print Desk inbox" → Extensions > Apps Script → paste `dist/Code.gs` and `appsscript.json` (Project
-Settings > "Show appsscript.json") → run `setup` and approve the scopes → Project Settings > Script properties > Add
-`PRINT_DESK_PIN` → Deploy > New deployment > Web app (Execute as Me, Anyone) → copy the `/exec` URL into the thread
+Settings > "Show appsscript.json") → run `setup` and approve the scopes → in the Sheet, **Print desk > Set or change
+the PIN** → Deploy > New deployment > Web app (Execute as Me, Anyone) → copy the `/exec` URL into the thread
 (not a secret). The team puts it in `js/config.js`. Code updates: Deploy > Manage deployments > edit > New version (the
 URL stays the same).
 
 ### 12.3 PIN
-- Set or change: Project Settings > Script properties > `PRINT_DESK_PIN` > Edit > Save. Works at once, no redeploy,
-  open sessions end. **Recommended: 8 or more characters, or a short phrase of 2-3 words** (the app enforces at
-  least 6 and refuses weak ones such as `123456`, `111111`, `121212`, `abcdef` or common passwords, §7, by keeping
+- Set or change: in the Sheet, **Print desk > Set or change the PIN** (or **Set up the desk**). A modal dialog
+  (`HtmlService`, inline CSS/JS, no external resources) has two password fields and calls
+  `google.script.run.saveDeskPin(pin, again)`. `saveDeskPin` is the only code that writes `PRINT_DESK_PIN`: it refuses
+  unless `Session.getActiveUser()` is non-empty and equals `OWNER_EMAIL` (case-insensitive; empty in the anonymous
+  web app, and it is not a `doPost` action), refuses non-strings, over 64 characters, a mismatch after trim+NFC, under
+  6 characters or weak, then stores the normalised PIN under the script lock, clears `GATE_FAILS` and
+  `GATE_LOCKED_UNTIL`, and logs `PIN_SET` with no value, length or hash. Works at once, no redeploy, open sessions
+  end. Editing the Script property by hand still works as a fallback.
+- **Recommended: 8 or more characters, or a short phrase of 2-3 words** (the app enforces at least 6 and refuses weak ones such as `123456`, `111111`, `121212`, `abcdef` or common passwords, §7, by keeping
   the desk closed). Give it to people in person or by text, not in a group chat.
-- Locked out: run `unlockGate` from the editor, or delete `GATE_LOCKED_UNTIL`.
+- Locked out: **Print desk > Unlock the gate** (`unlockGate`), or delete `GATE_LOCKED_UNTIL`. Saving a new PIN also
+  clears the lockout.
 - Never paste the PIN into a thread, the Sheet, a doc or a PR. The team never needs it; tests use fake PINs only.
 - Sharing the Sheet with edit rights also shares the script and its Script Properties (bound script): don't.
 

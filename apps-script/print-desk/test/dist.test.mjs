@@ -42,11 +42,11 @@ test('appsscript.json matches §12.1', () => {
   const docScopes = [...scopesLine.slice(0, scopesLine.indexOf('(all under')).matchAll(/`([a-z._]+)`/g)].map(
     (x) => `https://www.googleapis.com/auth/${x[1]}`,
   );
-  assert.ok(docScopes.length >= 6, 'scopes parsed from §12.1');
+  assert.equal(docScopes.length, 7, 'scopes parsed from §12.1');
   assert.deepEqual([...m.oauthScopes].sort(), docScopes.sort());
 });
 
-test('manifest: the Drive advanced service is enabled (F14) and the scope list is exactly the six of §12.1', () => {
+test('manifest: the Drive advanced service is enabled (F14) and the scope list is exactly the seven of §12.1', () => {
   const m = JSON.parse(readFileSync(join(ROOT, 'appsscript.json'), 'utf8'));
   assert.deepEqual(m.dependencies, { enabledAdvancedServices: [{ userSymbol: 'Drive', serviceId: 'drive', version: 'v3' }] });
   assert.deepEqual(m.oauthScopes, [
@@ -56,5 +56,6 @@ test('manifest: the Drive advanced service is enabled (F14) and the scope list i
     'https://www.googleapis.com/auth/script.external_request',
     'https://www.googleapis.com/auth/script.scriptapp',
     'https://www.googleapis.com/auth/userinfo.email',
+    'https://www.googleapis.com/auth/script.container.ui',
   ]);
 });
