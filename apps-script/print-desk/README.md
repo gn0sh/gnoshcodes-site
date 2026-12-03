@@ -1,0 +1,24 @@
+# Print Desk backend (Google Apps Script)
+
+Design: `docs/architecture/print-desk.md` (API contract in §6). Brian's setup and PIN steps land here in task B9.
+
+## For developers
+Node 20 or newer; no install step (no runtime or dev dependencies yet).
+
+| Command | What it does |
+|---|---|
+| `npm test` | All backend tests: harness self-test, router, contract replay, stub, `dist/` freshness |
+| `npm run build` | Rebuilds `dist/Code.gs` from `src/*.gs` (commit the result; a test fails if it is stale) |
+| `npm run stub` | Canned API on `http://localhost:8787/exec` from `contract/examples.json` (frontend work) |
+
+- `src/*.gs` are concatenated in file-name order. Top-level constants live only in `00_config.gs`. Helpers end
+  with `_` so they stay out of the Apps Script editor's Run menu.
+- `test/harness/` loads `src/` into a Node `vm` context with in-memory mocks of every Google service used
+  (Sheets, Properties, Cache, Lock, Utilities with signed bytes, Mail, UrlFetch backed by a fake Drive, a
+  controllable clock). The context has no Node globals, like Apps Script.
+- `contract/examples.json` is shared with the frontend. Each example is replayed against `src/` by
+  `test/contract.test.mjs`; examples for actions or fixtures that haven't landed yet show as `todo`.
+- The stub picks an answer by `?example=<id>`, `GET /__stub/next?id=<id>`, a request string `stub:<CASE>`
+  (for example PIN `stub:PIN_WRONG`), `stub.when` fields, a filled honeypot, or the action's default. It answers
+  through a 302 like Apps Script, so pages must fetch with `redirect: "follow"` and `Content-Type: text/plain`.
+- Tests use the fake PIN `test-pin-000000` only. Never put a real PIN anywhere in this repo.

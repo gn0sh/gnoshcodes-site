@@ -1,0 +1,16 @@
+{
+  "name": "print-desk",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Print Desk backend (Google Apps Script) with its Node test harness and dev stub. Never published to gh-pages.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "build": "node build.mjs",
+    "stub": "node dev/stub.mjs",
+    "dev": "node dev/server.mjs"
+  }
+}
