@@ -120,6 +120,25 @@ test("errors from upload.start come back untouched (RATE_LIMITED day while stora
   }
 });
 
+test("upload.chunk RATE_LIMITED day: stops, no resume, no restart, no further chunk or start", async () => {
+  const srv = new FakeUploadServer();
+  const inner = srv.call;
+  let chunks = 0;
+  const callImpl = async (action, fields) => {
+    if (action === "upload.chunk" && ++chunks === 2) {
+      srv.calls.push({ action, fields: { ...fields, data: "…" } });
+      return { ok: false, error: { code: "RATE_LIMITED", message: "x", scope: "day" } };
+    }
+    return inner(action, fields);
+  };
+  const res = await u.uploadFile({ blob: fakeBlob(3 * CHUNK), name: "a.stl", role: "model", session: "s", callImpl, toBase64, sleep: noSleep });
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, "RATE_LIMITED");
+  assert.equal(res.resume, undefined, "no resume point");
+  assert.equal(srv.count("upload.start"), 1, "no restart");
+  assert.equal(srv.count("upload.chunk"), 2, "no chunk after the refusal");
+});
+
 test("file error words", () => {
   assert.match(u.fileErrorText({ code: "RATE_LIMITED", scope: "day" }, "model"), /can't take files today.*link/);
   assert.match(u.fileErrorText({ code: "RATE_LIMITED", scope: "whatever" }, "photo"), /can't take files today/);

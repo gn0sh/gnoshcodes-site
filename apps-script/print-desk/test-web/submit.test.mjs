@@ -90,6 +90,32 @@ test("a file that can't be uploaded stops before submit, with words on that file
   assert.equal(srv.count("submit"), 0);
 });
 
+test("chunk RATE_LIMITED day: day words on the file, nothing more sent, retry sends nothing, form state kept", async () => {
+  const srv = new FakeUploadServer();
+  let chunks = 0;
+  const callImpl = async (action, fields) => {
+    if (action === "upload.chunk" && ++chunks === 2) {
+      srv.calls.push({ action, fields: { ...fields, data: "…" } });
+      return { ok: false, error: { code: "RATE_LIMITED", message: "x", scope: "day" } };
+    }
+    return srv.call(action, fields);
+  };
+  const blob = fakeBlob(3 * 4194304);
+  const files = [{ role: "model", blob, name: "a.stl" }, { role: "photo", blob: fakeBlob(300), name: "p.jpg" }];
+  const { r } = await run(srv, files, { callImpl });
+  assert.equal(r.error.code, "FILES");
+  assert.match(files[0].error, /can't take files today/);
+  assert.equal(files[0].resume, null);
+  assert.equal(files[0].blob, blob, "file kept");
+  const before = srv.calls.length;
+  const { r: r2 } = await run(srv, files, { callImpl });
+  assert.equal(r2.error.code, "FILES");
+  assert.match(r2.error.message, /can't take files today/);
+  assert.equal(srv.calls.length, before, "no start, chunk or submit on retry");
+  assert.equal(srv.count("upload.start"), 1);
+  assert.equal(srv.count("submit"), 0);
+});
+
 test("session errors during upload go back to the page (it re-asks the PIN)", async () => {
   const srv = new FakeUploadServer();
   srv.startError = { code: "SESSION_INVALID" };

@@ -42,6 +42,11 @@ export async function sendRequest({ req, session, hp, files, callImpl = call, up
     for (let i = 0; i < list.length; i++) {
       const f = list[i];
       if (f.uploadId && f.uploadedWith === session.session) continue;
+      if (f.dayLimited) {
+        // the desk said "no more uploads today": no start, no chunk; the form state stays as it is
+        f.error = fileErrorText(f.dayLimited, f.role);
+        return { ok: false, error: { code: "FILES", message: f.error, file: f } };
+      }
       f.uploadId = null;
       f.error = null;
       const label = f.role === "model" ? "model file" : `photo ${list.slice(0, i + 1).filter((x) => x.role === "photo").length}`;
@@ -64,7 +69,8 @@ export async function sendRequest({ req, session, hp, files, callImpl = call, up
         continue;
       }
       if (SESSION_CODES.has(res.error.code)) return { ok: false, error: res.error };
-      f.resume = res.resume ? { ...res.resume, session: session.session } : null;
+      if (res.dayLimited) f.dayLimited = res.error;
+      f.resume = res.resume ?{ ...res.resume, session: session.session } : null;
       f.error = fileErrorText(res.error, f.role);
       return { ok: false, error: { code: "FILES", message: f.error, file: f } };
     }
