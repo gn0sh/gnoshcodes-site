@@ -6,7 +6,7 @@
  */
 
 function setup() {
-  // Granular consent lets the owner untick scopes; stop here, before any change, unless all six were granted.
+  // Granular consent lets the owner untick scopes; stop here, before any change, unless all seven were granted.
   ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) {

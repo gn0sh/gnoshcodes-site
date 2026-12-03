@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Builds the folder Brian gets: out/print-desk-setup/ with the .cmd, the setup script, Code.gs and appsscript.json,
+// Builds the folder Brian gets: out/print-desk-setup/ with the .cmd, the setup script, Code.gs, appsscript.json and
+// clasp-lock/ (the pinned clasp tree),
 // plus CHECKSUMS.txt (SHA-256, `sha256sum` format). `npm run setup:bundle`. PD_BUNDLE_OUT overrides the folder (tests).
 import fs from "node:fs";
 import path from "node:path";
@@ -15,6 +16,8 @@ const files = [
   ["setup-print-desk.mjs", path.join(HERE, "setup-print-desk.mjs")],
   ["Code.gs", path.join(ROOT, "dist", "Code.gs")],
   ["appsscript.json", path.join(ROOT, "appsscript.json")],
+  ["clasp-lock/package.json", path.join(HERE, "clasp-lock", "package.json")],
+  ["clasp-lock/package-lock.json", path.join(HERE, "clasp-lock", "package-lock.json")],
 ];
 
 if (path.basename(OUT) !== "print-desk-setup") {
@@ -22,7 +25,7 @@ if (path.basename(OUT) !== "print-desk-setup") {
   process.exit(1);
 }
 fs.rmSync(OUT, { recursive: true, force: true });
-fs.mkdirSync(OUT, { recursive: true });
+fs.mkdirSync(path.join(OUT, "clasp-lock"), { recursive: true });
 
 const lines = [];
 for (const [name, src] of files) {

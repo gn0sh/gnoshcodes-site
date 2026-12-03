@@ -1,0 +1,10 @@
+{
+  "name": "print-desk-clasp-lock",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Pins @google/clasp 3.4.1 and its whole dependency tree (package-lock.json integrity hashes) for setup-print-desk.mjs. Installed with npm ci --ignore-scripts.",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@google/clasp": "3.4.1"
+  }
+}
