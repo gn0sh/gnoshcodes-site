@@ -85,5 +85,5 @@ function errorEnvelope_(code, extra) {
  */
 function reportInternal_(action, ref, err) {
   const name = err && /^[A-Za-z]{1,40}$/.test(String(err.name)) ? String(err.name) : 'Error';
-  console.error('INTERNAL ' + ref + ' ' + action + ' ' + name);
+  logEvent_({ level: 'error', action: action, code: 'INTERNAL', detail: 'ref ' + ref + ' ' + name });
 }

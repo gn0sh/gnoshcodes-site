@@ -18,7 +18,7 @@ test('src/ uses only what Apps Script V8 has, and no DriveApp or GmailApp (§12.
   const banned = [
     [/\bimport\s|\bexport\s|\brequire\(/, 'modules'],
     [/\bBuffer\b|\bprocess\.|\bTextEncoder\b|\bTextDecoder\b|\bsetTimeout\b|\bsetInterval\b/, 'Node/browser globals'],
-    [/\bnew URL\(|\bURLSearchParams\b|\bfetch\(/, 'URL/fetch (use UrlFetchApp and manual parsing)'],
+    [/\bnew URL\(|\bURLSearchParams\b|(?<![.\w])fetch\(/,'URL/fetch (use UrlFetchApp and manual parsing)'],
     [/\bDriveApp\b|\bGmailApp\b|\bDocumentApp\b/, 'broad-scope services'],
     [/\beval\(|\bnew Function\(/, 'eval'],
   ];

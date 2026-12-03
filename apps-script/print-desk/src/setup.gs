@@ -1,0 +1,185 @@
+/**
+ * Owner entry points: setup() (idempotent), unlockGate(), rotateLinkSecret(), sendNow(), onOpen() menu.
+ * Brian runs setup from the Apps Script editor once after pasting the code, and again after any update; a
+ * second run changes nothing. setup() never reads or writes PRINT_DESK_PIN.
+ */
+
+function setup() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) {
+    throw new Error('Run setup from the Apps Script project of the "Print Desk inbox" Sheet (Extensions > Apps Script).');
+  }
+  const changes = [];
+  Object.keys(SHEET_SCHEMA).forEach(function (name) {
+    ensureTab_(ss, name, changes);
+  });
+  ensureSecrets_(changes);
+  ensureFolders_(changes);
+  ensureTriggers_(ss, changes);
+  if (changes.length) logEvent_({ level: 'info', action: 'setup', code: 'SETUP', detail: changes.join('; ') });
+  console.log(changes.length ? 'Setup changed: ' + changes.join('; ') : 'Setup: everything was already in place.');
+  return changes.length;
+}
+
+/** Creates the tab if missing, writes or completes its headers, and (re)applies formats and validation. */
+function ensureTab_(ss, name, changes) {
+  let sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+    changes.push('created tab ' + name);
+  }
+  const headers = SHEET_SCHEMA[name];
+  if (sheet.getLastColumn() === 0) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers.map(escapeCell_)]);
+    changes.push(name + ' headers');
+  } else {
+    const cols = headerMap_(sheet);
+    const missing = headers.filter(function (h) {
+      return !cols[h];
+    });
+    if (missing.length) {
+      // Never reorder or rename what is there (columns may have been moved); append what is missing.
+      sheet.getRange(1, sheet.getLastColumn() + 1, 1, missing.length).setValues([missing.map(escapeCell_)]);
+      changes.push(name + ' added headers ' + missing.join(', '));
+    }
+  }
+  formatTab_(sheet, name);
+}
+
+/** Formats are set every run; setting the same format or rule again is a no-op, so this stays idempotent. */
+function formatTab_(sheet, name) {
+  const cols = headerMap_(sheet);
+  const lastCol = sheet.getLastColumn();
+  const dataRows = Math.max(sheet.getMaxRows() - 1, 1);
+  sheet.getRange(1, 1, 1, lastCol).setFontWeight('bold');
+  if (sheet.getFrozenRows() !== 1) sheet.setFrozenRows(1);
+  (TEXT_COLUMNS[name] || []).forEach(function (h) {
+    if (cols[h]) sheet.getRange(2, cols[h], dataRows, 1).setNumberFormat('@');
+  });
+  if (name === 'tickets') {
+    const statusRule = SpreadsheetApp.newDataValidation()
+      .requireValueInList(STATUSES, true)
+      .setAllowInvalid(true)
+      .setHelpText('Pick a status. Unknown values are ignored and logged.')
+      .build();
+    sheet.getRange(2, cols.status, dataRows, 1).setDataValidation(statusRule);
+    // A checkbox rule (not insertCheckboxes, which would fill FALSE and push appendRow to the bottom row).
+    const boxRule = SpreadsheetApp.newDataValidation().requireCheckbox().build();
+    sheet.getRange(2, cols.send_new_link, dataRows, 1).setDataValidation(boxRule);
+  }
+}
+
+/** Secrets and counters are created only when absent, so a re-run never revokes links or sessions. */
+function ensureSecrets_(changes) {
+  const p = scriptProps_();
+  [PROP.HMAC_SECRET, PROP.LINK_SECRET].forEach(function (key) {
+    const v = p.getProperty(key);
+    if (!v || v.length < 32) {
+      p.setProperty(key, randomHex_(64));
+      changes.push((v ? 'replaced short ' : 'created ') + key);
+    }
+  });
+  if (!p.getProperty(PROP.NEXT_TICKET)) {
+    p.setProperty(PROP.NEXT_TICKET, String(FIRST_TICKET));
+    changes.push('NEXT_TICKET ' + FIRST_TICKET);
+  }
+  if (!p.getProperty(PROP.OWNER_EMAIL)) {
+    const email = Session.getEffectiveUser().getEmail();
+    if (!email) throw new Error('setup could not read your email address (userinfo.email scope); approve the scopes and run it again.');
+    p.setProperty(PROP.OWNER_EMAIL, email);
+    changes.push('OWNER_EMAIL');
+  }
+}
+
+/** "Print Desk files" and its "_staging" folder, re-created if missing, trashed or moved. */
+function ensureFolders_(changes) {
+  let rootId = getProp_(PROP.ROOT_FOLDER_ID);
+  if (!driveFolderUsable_(rootId, null)) {
+    rootId = driveCreateFolder_(DRIVE_ROOT_NAME, null).id;
+    setProp_(PROP.ROOT_FOLDER_ID, rootId);
+    changes.push('created Drive folder ' + DRIVE_ROOT_NAME);
+  }
+  const stagingId = getProp_(PROP.STAGING_FOLDER_ID);
+  if (!driveFolderUsable_(stagingId, rootId)) {
+    setProp_(PROP.STAGING_FOLDER_ID, driveCreateFolder_(DRIVE_STAGING_NAME, rootId).id);
+    changes.push('created Drive folder ' + DRIVE_STAGING_NAME);
+  }
+}
+
+/** Exactly one of each: tick every 5 minutes, daily at 03:00, and the installable on-edit onOwnerEdit (§11.2). */
+function ensureTriggers_(ss, changes) {
+  const wanted = [
+    {
+      fn: 'tick',
+      create: function () {
+        ScriptApp.newTrigger('tick').timeBased().everyMinutes(5).create();
+      },
+    },
+    {
+      fn: 'daily',
+      create: function () {
+        ScriptApp.newTrigger('daily').timeBased().atHour(3).everyDays(1).inTimezone(Session.getScriptTimeZone()).create();
+      },
+    },
+    {
+      fn: 'onOwnerEdit',
+      create: function () {
+        ScriptApp.newTrigger('onOwnerEdit').forSpreadsheet(ss).onEdit().create();
+      },
+    },
+  ];
+  const existing = ScriptApp.getProjectTriggers();
+  wanted.forEach(function (w) {
+    const mine = existing.filter(function (t) {
+      return t.getHandlerFunction() === w.fn;
+    });
+    if (!mine.length) {
+      w.create();
+      changes.push('trigger ' + w.fn);
+    }
+    mine.slice(1).forEach(function (t) {
+      ScriptApp.deleteTrigger(t);
+      changes.push('removed duplicate trigger ' + w.fn);
+    });
+  });
+}
+
+/** Ends a lockout now (§12.3). Run from the editor or the Sheet menu. */
+function unlockGate() {
+  withScriptLock_(function () {
+    const p = scriptProps_();
+    const wasLocked = !!p.getProperty(PROP.GATE_LOCKED_UNTIL);
+    p.deleteProperty(PROP.GATE_LOCKED_UNTIL);
+    p.deleteProperty(PROP.GATE_FAILS);
+    logEvent_({ level: 'info', action: 'gate', code: wasLocked ? 'GATE_UNLOCKED' : 'GATE_NOT_LOCKED' });
+  });
+}
+
+/** Emergency: a new LINK_SECRET makes every ticket link stop working at once (tick send_new_link per ticket). */
+function rotateLinkSecret() {
+  withScriptLock_(function () {
+    setProp_(PROP.LINK_SECRET, randomHex_(64));
+    logEvent_({ level: 'warn', action: 'links', code: 'LINK_SECRET_ROTATED' });
+  });
+}
+
+/** "Print desk > Send emails now": runs the 5-minute job at once. */
+function sendNow() {
+  tick();
+}
+
+/**
+ * Sheet menu. The manifest has no script.container.ui scope (§12.1, S1 finding 14): if the menu can't be added
+ * without it, nothing else depends on it, so a failure here is swallowed.
+ */
+function onOpen(e) {
+  try {
+    SpreadsheetApp.getUi()
+      .createMenu('Print desk')
+      .addItem('Send emails now', 'sendNow')
+      .addItem('Unlock the gate', 'unlockGate')
+      .addToUi();
+  } catch (err) {
+    console.warn('onOpen: menu not added');
+  }
+}

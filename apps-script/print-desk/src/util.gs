@@ -70,6 +70,24 @@ function constantTimeEqual_(a, b) {
   return diff === 0;
 }
 
+/**
+ * sig(parts) (§10): lowercase hex of HMAC-SHA256(value = JSON.stringify(parts), key = HMAC_SECRET), the
+ * owner-approval and recipient signature. Build parts the same way on both sides: ticket = Number(cell),
+ * text = String(cell) exactly as stored (no trim).
+ */
+function sig_(parts) {
+  const secret = getProp_(PROP.HMAC_SECRET);
+  if (!secret) throw new Error('HMAC_SECRET missing: run setup');
+  return bytesToHex_(Utilities.computeHmacSha256Signature(JSON.stringify(parts), secret));
+}
+
+/** True if `signature` is sig_(parts); constant-time. A blank signature never matches. */
+function sigMatches_(parts, signature) {
+  const s = signature === null || signature === undefined ? '' : String(signature);
+  if (!/^[0-9a-f]{64}$/.test(s)) return false;
+  return constantTimeEqual_(sig_(parts), s);
+}
+
 function isDate_(v) {
   return Object.prototype.toString.call(v) === '[object Date]' && !isNaN(v.getTime());
 }

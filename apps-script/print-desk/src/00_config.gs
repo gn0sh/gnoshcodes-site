@@ -36,8 +36,10 @@ const LIMITS = {
 /** Script Property defaults for the optional daily caps (§5.1). */
 const LIMIT_DEFAULTS = {
   LIMIT_TICKETS_PER_DAY: 15,
-  LIMIT_UPLOAD_MB_PER_DAY: 300,
+  LIMIT_UPLOAD_MB_PER_DAY: 100,
   LIMIT_REPLIES_PER_DAY: 100,
+  LIMIT_REPLIES_PER_TICKET_PER_DAY: 10,
+  LIMIT_OWNER_MAILS_PER_DAY: 15,
 };
 
 const FIRST_TICKET = 1009;
@@ -53,6 +55,10 @@ const PROP = {
   STAGING_FOLDER_ID: 'STAGING_FOLDER_ID',
   GATE_FAILS: 'GATE_FAILS',
   GATE_LOCKED_UNTIL: 'GATE_LOCKED_UNTIL',
+  GATE_LOCK_MAILED_AT: 'GATE_LOCK_MAILED_AT',
+  LAST_DIGEST_AT: 'LAST_DIGEST_AT',
+  UPLOADS_PAUSED: 'UPLOADS_PAUSED',
+  UPLOAD_URI_PREFIX: 'UPLOAD_URI_',
   DAY_COUNTERS: 'DAY_COUNTERS',
   DESK_OPEN: 'DESK_OPEN',
   OWNER_DIGEST: 'OWNER_DIGEST',
@@ -75,33 +81,35 @@ const SHEET_SCHEMA = {
     'quantity', 'size', 'need_by', 'notes', 'files', 'folder_url', 'filament_cost', 'ready_note', 'send_new_link',
     'created_at', 'last_activity_at', 'sys_status_notified', 'sys_status_changed_at', 'sys_status_emails',
     'sys_closed_at', 'sys_files_purged_at', 'sys_link_nonce', 'sys_session_id', 'sys_owner_notified_at',
-    'sys_folder_id',
+    'sys_folder_id', 'sys_email_sig', 'sys_owner_sig',
   ],
-  messages: ['ticket', 'author', 'body', 'created_at', 'sys_msg_id', 'sys_emailed_at'],
+  messages: ['ticket', 'author', 'body', 'created_at', 'sys_msg_id', 'sys_emailed_at', 'sys_approved_sig'],
   uploads: [
     'upload_id', 'session_id', 'ticket', 'role', 'file_name', 'mime', 'size_declared', 'bytes_received', 'status',
-    'drive_file_id', 'created_at', 'sys_upload_uri',
+    'drive_file_id', 'created_at',
   ],
   outbox: ['id', 'created_at', 'kind', 'ticket', 'ref', 'to', 'status', 'attempts', 'sent_at', 'last_error'],
   log: ['at', 'level', 'action', 'ticket', 'code', 'detail'],
 };
 
 /**
- * Columns setup() formats as plain text ('@'). Sheets otherwise parses typed-looking strings: "3/4" or
- * "2026-12-20" become dates, "0042" becomes 42, "$1.40" becomes currency, and a hex id could become a number.
+ * Every column the app writes or reads as text gets format '@' (plain text, §5.2). Sheets otherwise parses
+ * typed-looking strings: "3/4" or "2026-12-20" become dates, "0042" becomes 42, "$1.40" becomes currency,
+ * and a hex id could become a number. Numbers, dates and the checkbox keep their own formats.
  */
 const TEXT_COLUMNS = {
   tickets: [
     'status', 'kind', 'title', 'requester_name', 'requester_email', 'model_link', 'colors', 'color_note', 'size',
     'need_by', 'notes', 'files', 'folder_url', 'filament_cost', 'ready_note', 'sys_status_notified',
-    'sys_status_emails', 'sys_link_nonce', 'sys_session_id', 'sys_folder_id',
+    'sys_status_emails', 'sys_link_nonce', 'sys_session_id', 'sys_folder_id', 'sys_email_sig', 'sys_owner_sig',
   ],
-  messages: ['author', 'body', 'sys_msg_id'],
-  uploads: ['upload_id', 'session_id', 'role', 'file_name', 'mime', 'status', 'drive_file_id', 'sys_upload_uri'],
+  messages: ['author', 'body', 'sys_msg_id', 'sys_approved_sig'],
+  uploads: ['upload_id', 'session_id', 'role', 'file_name', 'mime', 'status', 'drive_file_id'],
   outbox: ['id', 'kind', 'ref', 'to', 'status', 'last_error'],
   log: ['level', 'action', 'code', 'detail'],
 };
 
+/** The only fields the log writer accepts; anything else (pin, session, key, data, uri, email, body...) is dropped. */
 const LOG_FIELDS = ['level', 'action', 'ticket', 'code', 'detail'];
 const LOG_LEVELS = ['info', 'warn', 'error'];
 const LOG_DETAIL_MAX = 500;

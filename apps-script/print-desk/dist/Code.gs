@@ -40,8 +40,10 @@ const LIMITS = {
 /** Script Property defaults for the optional daily caps (§5.1). */
 const LIMIT_DEFAULTS = {
   LIMIT_TICKETS_PER_DAY: 15,
-  LIMIT_UPLOAD_MB_PER_DAY: 300,
+  LIMIT_UPLOAD_MB_PER_DAY: 100,
   LIMIT_REPLIES_PER_DAY: 100,
+  LIMIT_REPLIES_PER_TICKET_PER_DAY: 10,
+  LIMIT_OWNER_MAILS_PER_DAY: 15,
 };
 
 const FIRST_TICKET = 1009;
@@ -57,6 +59,10 @@ const PROP = {
   STAGING_FOLDER_ID: 'STAGING_FOLDER_ID',
   GATE_FAILS: 'GATE_FAILS',
   GATE_LOCKED_UNTIL: 'GATE_LOCKED_UNTIL',
+  GATE_LOCK_MAILED_AT: 'GATE_LOCK_MAILED_AT',
+  LAST_DIGEST_AT: 'LAST_DIGEST_AT',
+  UPLOADS_PAUSED: 'UPLOADS_PAUSED',
+  UPLOAD_URI_PREFIX: 'UPLOAD_URI_',
   DAY_COUNTERS: 'DAY_COUNTERS',
   DESK_OPEN: 'DESK_OPEN',
   OWNER_DIGEST: 'OWNER_DIGEST',
@@ -79,33 +85,35 @@ const SHEET_SCHEMA = {
     'quantity', 'size', 'need_by', 'notes', 'files', 'folder_url', 'filament_cost', 'ready_note', 'send_new_link',
     'created_at', 'last_activity_at', 'sys_status_notified', 'sys_status_changed_at', 'sys_status_emails',
     'sys_closed_at', 'sys_files_purged_at', 'sys_link_nonce', 'sys_session_id', 'sys_owner_notified_at',
-    'sys_folder_id',
+    'sys_folder_id', 'sys_email_sig', 'sys_owner_sig',
   ],
-  messages: ['ticket', 'author', 'body', 'created_at', 'sys_msg_id', 'sys_emailed_at'],
+  messages: ['ticket', 'author', 'body', 'created_at', 'sys_msg_id', 'sys_emailed_at', 'sys_approved_sig'],
   uploads: [
     'upload_id', 'session_id', 'ticket', 'role', 'file_name', 'mime', 'size_declared', 'bytes_received', 'status',
-    'drive_file_id', 'created_at', 'sys_upload_uri',
+    'drive_file_id', 'created_at',
   ],
   outbox: ['id', 'created_at', 'kind', 'ticket', 'ref', 'to', 'status', 'attempts', 'sent_at', 'last_error'],
   log: ['at', 'level', 'action', 'ticket', 'code', 'detail'],
 };
 
 /**
- * Columns setup() formats as plain text ('@'). Sheets otherwise parses typed-looking strings: "3/4" or
- * "2026-12-20" become dates, "0042" becomes 42, "$1.40" becomes currency, and a hex id could become a number.
+ * Every column the app writes or reads as text gets format '@' (plain text, §5.2). Sheets otherwise parses
+ * typed-looking strings: "3/4" or "2026-12-20" become dates, "0042" becomes 42, "$1.40" becomes currency,
+ * and a hex id could become a number. Numbers, dates and the checkbox keep their own formats.
  */
 const TEXT_COLUMNS = {
   tickets: [
     'status', 'kind', 'title', 'requester_name', 'requester_email', 'model_link', 'colors', 'color_note', 'size',
     'need_by', 'notes', 'files', 'folder_url', 'filament_cost', 'ready_note', 'sys_status_notified',
-    'sys_status_emails', 'sys_link_nonce', 'sys_session_id', 'sys_folder_id',
+    'sys_status_emails', 'sys_link_nonce', 'sys_session_id', 'sys_folder_id', 'sys_email_sig', 'sys_owner_sig',
   ],
-  messages: ['author', 'body', 'sys_msg_id'],
-  uploads: ['upload_id', 'session_id', 'role', 'file_name', 'mime', 'status', 'drive_file_id', 'sys_upload_uri'],
+  messages: ['author', 'body', 'sys_msg_id', 'sys_approved_sig'],
+  uploads: ['upload_id', 'session_id', 'role', 'file_name', 'mime', 'status', 'drive_file_id'],
   outbox: ['id', 'kind', 'ref', 'to', 'status', 'last_error'],
   log: ['level', 'action', 'code', 'detail'],
 };
 
+/** The only fields the log writer accepts; anything else (pin, session, key, data, uri, email, body...) is dropped. */
 const LOG_FIELDS = ['level', 'action', 'ticket', 'code', 'detail'];
 const LOG_LEVELS = ['info', 'warn', 'error'];
 const LOG_DETAIL_MAX = 500;
@@ -228,8 +236,531 @@ function errorEnvelope_(code, extra) {
  */
 function reportInternal_(action, ref, err) {
   const name = err && /^[A-Za-z]{1,40}$/.test(String(err.name)) ? String(err.name) : 'Error';
-  console.error('INTERNAL ' + ref + ' ' + action + ' ' + name);
+  logEvent_({ level: 'error', action: action, code: 'INTERNAL', detail: 'ref ' + ref + ' ' + name });
 }
+
+// ---- src/drive.gs ----
+/**
+ * Drive v3 REST through UrlFetchApp with the script's own OAuth token (drive.file scope; no DriveApp, §12.1).
+ * Errors carry the operation and HTTP status only, never a URL or response body (§5.2).
+ */
+
+function driveQuery_(params) {
+  const parts = [];
+  Object.keys(params || {}).forEach(function (k) {
+    if (params[k] !== undefined && params[k] !== null) parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(params[k]));
+  });
+  return parts.length ? '?' + parts.join('&') : '';
+}
+
+/** One authorized call to the Drive files API. Returns {code, body (parsed JSON or null), headers}. */
+function driveRequest_(method, url, json) {
+  const params = {
+    method: method,
+    muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+  };
+  if (json !== undefined) {
+    params.contentType = 'application/json; charset=UTF-8';
+    params.payload = JSON.stringify(json);
+  }
+  const res = UrlFetchApp.fetch(url, params);
+  const text = res.getContentText();
+  let body = null;
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch (err) {
+      body = null;
+    }
+  }
+  return { code: res.getResponseCode(), body: body, headers: res.getHeaders() };
+}
+
+function driveFailure_(operation, code) {
+  const err = new Error('Drive ' + operation + ' failed: HTTP ' + code);
+  err.name = 'DriveError';
+  err.httpStatus = code;
+  return err;
+}
+
+/** File metadata, or null if Drive says 404 (deleted, or not visible to this app under drive.file). */
+function driveGetFile_(id, fields) {
+  const r = driveRequest_('get', DRIVE_FILES_URL + '/' + encodeURIComponent(id) + driveQuery_({ fields: fields }));
+  if (r.code === 404) return null;
+  if (r.code !== 200 || !r.body) throw driveFailure_('get', r.code);
+  return r.body;
+}
+
+/** Creates a private folder (optionally inside parentId). Returns {id, webViewLink}. */
+function driveCreateFolder_(name, parentId) {
+  const meta = { name: name, mimeType: DRIVE_FOLDER_MIME };
+  if (parentId) meta.parents = [parentId];
+  const r = driveRequest_('post', DRIVE_FILES_URL + driveQuery_({ fields: 'id,webViewLink' }), meta);
+  if (r.code !== 200 || !r.body || !r.body.id) throw driveFailure_('create folder', r.code);
+  return r.body;
+}
+
+/** True if `id` is a live (not trashed) folder, inside `parentId` when one is given. */
+function driveFolderUsable_(id, parentId) {
+  if (!id) return false;
+  const f = driveGetFile_(id, 'id,mimeType,trashed,parents');
+  if (!f || f.trashed || f.mimeType !== DRIVE_FOLDER_MIME) return false;
+  return !parentId || (f.parents || []).indexOf(parentId) >= 0;
+}
+
+// ---- src/setup.gs ----
+/**
+ * Owner entry points: setup() (idempotent), unlockGate(), rotateLinkSecret(), sendNow(), onOpen() menu.
+ * Brian runs setup from the Apps Script editor once after pasting the code, and again after any update; a
+ * second run changes nothing. setup() never reads or writes PRINT_DESK_PIN.
+ */
+
+function setup() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) {
+    throw new Error('Run setup from the Apps Script project of the "Print Desk inbox" Sheet (Extensions > Apps Script).');
+  }
+  const changes = [];
+  Object.keys(SHEET_SCHEMA).forEach(function (name) {
+    ensureTab_(ss, name, changes);
+  });
+  ensureSecrets_(changes);
+  ensureFolders_(changes);
+  ensureTriggers_(ss, changes);
+  if (changes.length) logEvent_({ level: 'info', action: 'setup', code: 'SETUP', detail: changes.join('; ') });
+  console.log(changes.length ? 'Setup changed: ' + changes.join('; ') : 'Setup: everything was already in place.');
+  return changes.length;
+}
+
+/** Creates the tab if missing, writes or completes its headers, and (re)applies formats and validation. */
+function ensureTab_(ss, name, changes) {
+  let sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+    changes.push('created tab ' + name);
+  }
+  const headers = SHEET_SCHEMA[name];
+  if (sheet.getLastColumn() === 0) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers.map(escapeCell_)]);
+    changes.push(name + ' headers');
+  } else {
+    const cols = headerMap_(sheet);
+    const missing = headers.filter(function (h) {
+      return !cols[h];
+    });
+    if (missing.length) {
+      // Never reorder or rename what is there (columns may have been moved); append what is missing.
+      sheet.getRange(1, sheet.getLastColumn() + 1, 1, missing.length).setValues([missing.map(escapeCell_)]);
+      changes.push(name + ' added headers ' + missing.join(', '));
+    }
+  }
+  formatTab_(sheet, name);
+}
+
+/** Formats are set every run; setting the same format or rule again is a no-op, so this stays idempotent. */
+function formatTab_(sheet, name) {
+  const cols = headerMap_(sheet);
+  const lastCol = sheet.getLastColumn();
+  const dataRows = Math.max(sheet.getMaxRows() - 1, 1);
+  sheet.getRange(1, 1, 1, lastCol).setFontWeight('bold');
+  if (sheet.getFrozenRows() !== 1) sheet.setFrozenRows(1);
+  (TEXT_COLUMNS[name] || []).forEach(function (h) {
+    if (cols[h]) sheet.getRange(2, cols[h], dataRows, 1).setNumberFormat('@');
+  });
+  if (name === 'tickets') {
+    const statusRule = SpreadsheetApp.newDataValidation()
+      .requireValueInList(STATUSES, true)
+      .setAllowInvalid(true)
+      .setHelpText('Pick a status. Unknown values are ignored and logged.')
+      .build();
+    sheet.getRange(2, cols.status, dataRows, 1).setDataValidation(statusRule);
+    // A checkbox rule (not insertCheckboxes, which would fill FALSE and push appendRow to the bottom row).
+    const boxRule = SpreadsheetApp.newDataValidation().requireCheckbox().build();
+    sheet.getRange(2, cols.send_new_link, dataRows, 1).setDataValidation(boxRule);
+  }
+}
+
+/** Secrets and counters are created only when absent, so a re-run never revokes links or sessions. */
+function ensureSecrets_(changes) {
+  const p = scriptProps_();
+  [PROP.HMAC_SECRET, PROP.LINK_SECRET].forEach(function (key) {
+    const v = p.getProperty(key);
+    if (!v || v.length < 32) {
+      p.setProperty(key, randomHex_(64));
+      changes.push((v ? 'replaced short ' : 'created ') + key);
+    }
+  });
+  if (!p.getProperty(PROP.NEXT_TICKET)) {
+    p.setProperty(PROP.NEXT_TICKET, String(FIRST_TICKET));
+    changes.push('NEXT_TICKET ' + FIRST_TICKET);
+  }
+  if (!p.getProperty(PROP.OWNER_EMAIL)) {
+    const email = Session.getEffectiveUser().getEmail();
+    if (!email) throw new Error('setup could not read your email address (userinfo.email scope); approve the scopes and run it again.');
+    p.setProperty(PROP.OWNER_EMAIL, email);
+    changes.push('OWNER_EMAIL');
+  }
+}
+
+/** "Print Desk files" and its "_staging" folder, re-created if missing, trashed or moved. */
+function ensureFolders_(changes) {
+  let rootId = getProp_(PROP.ROOT_FOLDER_ID);
+  if (!driveFolderUsable_(rootId, null)) {
+    rootId = driveCreateFolder_(DRIVE_ROOT_NAME, null).id;
+    setProp_(PROP.ROOT_FOLDER_ID, rootId);
+    changes.push('created Drive folder ' + DRIVE_ROOT_NAME);
+  }
+  const stagingId = getProp_(PROP.STAGING_FOLDER_ID);
+  if (!driveFolderUsable_(stagingId, rootId)) {
+    setProp_(PROP.STAGING_FOLDER_ID, driveCreateFolder_(DRIVE_STAGING_NAME, rootId).id);
+    changes.push('created Drive folder ' + DRIVE_STAGING_NAME);
+  }
+}
+
+/** Exactly one of each: tick every 5 minutes, daily at 03:00, and the installable on-edit onOwnerEdit (§11.2). */
+function ensureTriggers_(ss, changes) {
+  const wanted = [
+    {
+      fn: 'tick',
+      create: function () {
+        ScriptApp.newTrigger('tick').timeBased().everyMinutes(5).create();
+      },
+    },
+    {
+      fn: 'daily',
+      create: function () {
+        ScriptApp.newTrigger('daily').timeBased().atHour(3).everyDays(1).inTimezone(Session.getScriptTimeZone()).create();
+      },
+    },
+    {
+      fn: 'onOwnerEdit',
+      create: function () {
+        ScriptApp.newTrigger('onOwnerEdit').forSpreadsheet(ss).onEdit().create();
+      },
+    },
+  ];
+  const existing = ScriptApp.getProjectTriggers();
+  wanted.forEach(function (w) {
+    const mine = existing.filter(function (t) {
+      return t.getHandlerFunction() === w.fn;
+    });
+    if (!mine.length) {
+      w.create();
+      changes.push('trigger ' + w.fn);
+    }
+    mine.slice(1).forEach(function (t) {
+      ScriptApp.deleteTrigger(t);
+      changes.push('removed duplicate trigger ' + w.fn);
+    });
+  });
+}
+
+/** Ends a lockout now (§12.3). Run from the editor or the Sheet menu. */
+function unlockGate() {
+  withScriptLock_(function () {
+    const p = scriptProps_();
+    const wasLocked = !!p.getProperty(PROP.GATE_LOCKED_UNTIL);
+    p.deleteProperty(PROP.GATE_LOCKED_UNTIL);
+    p.deleteProperty(PROP.GATE_FAILS);
+    logEvent_({ level: 'info', action: 'gate', code: wasLocked ? 'GATE_UNLOCKED' : 'GATE_NOT_LOCKED' });
+  });
+}
+
+/** Emergency: a new LINK_SECRET makes every ticket link stop working at once (tick send_new_link per ticket). */
+function rotateLinkSecret() {
+  withScriptLock_(function () {
+    setProp_(PROP.LINK_SECRET, randomHex_(64));
+    logEvent_({ level: 'warn', action: 'links', code: 'LINK_SECRET_ROTATED' });
+  });
+}
+
+/** "Print desk > Send emails now": runs the 5-minute job at once. */
+function sendNow() {
+  tick();
+}
+
+/**
+ * Sheet menu. The manifest has no script.container.ui scope (§12.1, S1 finding 14): if the menu can't be added
+ * without it, nothing else depends on it, so a failure here is swallowed.
+ */
+function onOpen(e) {
+  try {
+    SpreadsheetApp.getUi()
+      .createMenu('Print desk')
+      .addItem('Send emails now', 'sendNow')
+      .addItem('Unlock the gate', 'unlockGate')
+      .addToUi();
+  } catch (err) {
+    console.warn('onOpen: menu not added');
+  }
+}
+
+// ---- src/sheet.gs ----
+/**
+ * Sheet layer (§5.2, §13, §14): header-name column maps, fail-safe schema checks, batch reads, cell-level
+ * writes, formula-injection escaping, and the log writer.
+ */
+
+/** Strings starting with = + - @ TAB or CR could run as formulas (in Sheets or after a CSV export). */
+const FORMULA_START_ = /^[=+\-@\t\r']/;
+
+/**
+ * Prefixes a ' to any string starting with = + - @ TAB, CR, or ' itself (§13). A leading ' is escaped too
+ * so a requester's own leading apostrophe survives Sheets swallowing the first one.
+ */
+function escapeCell_(value) {
+  if (typeof value !== 'string') return value;
+  return FORMULA_START_.test(value) ? "'" + value : value;
+}
+
+/**
+ * Undoes escapeCell_ on read. General-format cells already hide the ' (Sheets treats it as "text" marker);
+ * plain-text ('@') cells keep it literally, so strip one ' when it guards an escaped character.
+ */
+function unescapeCell_(value) {
+  if (typeof value !== 'string' || value.length < 2 || value.charAt(0) !== "'") return value;
+  return FORMULA_START_.test(value.slice(1)) ? value.slice(1) : value;
+}
+
+/** {header: 1-based column} from row 1. First occurrence wins; blank headers are ignored. */
+function headerMap_(sheet) {
+  const lastCol = sheet.getLastColumn();
+  const map = {};
+  if (lastCol < 1) return map;
+  const row = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  for (let i = 0; i < row.length; i += 1) {
+    const h = String(row[i]).trim();
+    if (h && !map[h]) map[h] = i + 1;
+  }
+  return map;
+}
+
+/**
+ * Opens a tab and checks the headers this step needs (default: all of SHEET_SCHEMA[name]). A missing tab
+ * or header logs SHEET_SCHEMA and returns null, so the caller does nothing (fail safe, §5.2).
+ */
+function openTable_(name, required) {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
+  if (!sheet) {
+    reportSchema_(name, 'tab missing');
+    return null;
+  }
+  const cols = headerMap_(sheet);
+  const need = required || SHEET_SCHEMA[name] || [];
+  const missing = need.filter(function (h) {
+    return !cols[h];
+  });
+  if (missing.length) {
+    reportSchema_(name, 'missing headers: ' + missing.join(', '));
+    return null;
+  }
+  return makeTable_(name, sheet, cols);
+}
+
+function reportSchema_(name, problem) {
+  if (name === 'log') {
+    console.error('SHEET_SCHEMA log: ' + problem);
+    return;
+  }
+  logEvent_({ level: 'error', action: 'sheet', code: 'SHEET_SCHEMA', detail: name + ': ' + problem });
+}
+
+function makeTable_(name, sheet, cols) {
+  let width = 0;
+  Object.keys(cols).forEach(function (h) {
+    if (cols[h] > width) width = cols[h];
+  });
+
+  function colOf(header) {
+    const c = cols[header];
+    if (!c) throw new Error('No column "' + header + '" in tab ' + name);
+    return c;
+  }
+
+  function toRecord(values, rowNumber) {
+    const rec = { _row: rowNumber };
+    Object.keys(cols).forEach(function (h) {
+      rec[h] = unescapeCell_(values[cols[h] - 1]);
+    });
+    return rec;
+  }
+
+  return {
+    name: name,
+    sheet: sheet,
+    cols: cols,
+    lastRow: function () {
+      return sheet.getLastRow();
+    },
+    /** Every data row (2..last) as {_row, header: value}, in one batch read. */
+    readRecords: function () {
+      const last = sheet.getLastRow();
+      if (last < 2) return [];
+      const values = sheet.getRange(2, 1, last - 1, width).getValues();
+      return values.map(function (row, i) {
+        return toRecord(row, i + 2);
+      });
+    },
+    /** One column for rows 2..last, in one batch read. */
+    readColumn: function (header) {
+      const last = sheet.getLastRow();
+      if (last < 2) return [];
+      return sheet
+        .getRange(2, colOf(header), last - 1, 1)
+        .getValues()
+        .map(function (r) {
+          return unescapeCell_(r[0]);
+        });
+    },
+    readRow: function (rowNumber) {
+      return toRecord(sheet.getRange(rowNumber, 1, 1, width).getValues()[0], rowNumber);
+    },
+    /** Appends one whole row (only used on create); strings are escaped. Returns the row number. */
+    append: function (record) {
+      const row = [];
+      for (let i = 0; i < width; i += 1) row.push('');
+      Object.keys(record).forEach(function (h) {
+        row[colOf(h) - 1] = escapeCell_(record[h]);
+      });
+      sheet.appendRow(row);
+      return sheet.getLastRow();
+    },
+    /** Writes one cell, so a concurrent human edit to another cell of the row is never overwritten (§14). */
+    setCell: function (rowNumber, header, value) {
+      sheet.getRange(rowNumber, colOf(header)).setValue(escapeCell_(value));
+    },
+    getCell: function (rowNumber, header) {
+      return unescapeCell_(sheet.getRange(rowNumber, colOf(header)).getValue());
+    },
+    /** Row numbers whose cell in `header` equals `value` exactly (TextFinder, case-sensitive). */
+    findRows: function (header, value) {
+      const last = sheet.getLastRow();
+      if (last < 2) return [];
+      return sheet
+        .getRange(2, colOf(header), last - 1, 1)
+        .createTextFinder(String(value))
+        .matchEntireCell(true)
+        .matchCase(true)
+        .findAll()
+        .map(function (r) {
+          return r.getRow();
+        });
+    },
+  };
+}
+
+/**
+ * Writes one row to the `log` tab (§5.2). Only the five LOG_FIELDS are accepted: any other field (pin,
+ * session, key, data, uri, email, body, ...) is dropped unread. `detail` is meant for codes, HTTP statuses
+ * and INTERNAL refs only; it is scrubbed of anything secret-looking anyway and capped. Errors are mirrored to
+ * the execution log (console) with the same sanitized line. Never throws.
+ * Returns {written, refused} (refused = names of dropped fields, for tests).
+ */
+function logEvent_(entry) {
+  const row = sanitizeLogEntry_(entry);
+  const result = { written: false, refused: row.refused };
+  const line = row.level + ' ' + row.action + (row.ticket === '' ? '' : ' #' + row.ticket) + ' ' + row.code + ' ' + row.detail;
+  if (row.level === 'error') console.error(line);
+  try {
+    const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('log');
+    const cols = sheet ? headerMap_(sheet) : {};
+    const missing = SHEET_SCHEMA.log.filter(function (h) {
+      return !cols[h];
+    });
+    if (missing.length) {
+      console.error('log tab unusable (missing ' + missing.join(', ') + '): ' + line);
+      return result;
+    }
+    let width = 0;
+    SHEET_SCHEMA.log.forEach(function (h) {
+      if (cols[h] > width) width = cols[h];
+    });
+    const out = [];
+    for (let i = 0; i < width; i += 1) out.push('');
+    SHEET_SCHEMA.log.forEach(function (h) {
+      out[cols[h] - 1] = escapeCell_(row[h]);
+    });
+    sheet.appendRow(out);
+    result.written = true;
+    return result;
+  } catch (err) {
+    console.error('log write failed: ' + line);
+    return result;
+  }
+}
+
+function sanitizeLogEntry_(entry) {
+  const e = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : { code: 'LOG_MISUSE' };
+  const refused = Object.keys(e).filter(function (k) {
+    return LOG_FIELDS.indexOf(k) < 0;
+  });
+  const level = LOG_LEVELS.indexOf(e.level) >= 0 ? e.level : 'info';
+  const action = /^[A-Za-z][A-Za-z0-9._:-]{0,39}$/.test(String(e.action || '')) ? String(e.action) : 'other';
+  const code = /^[A-Z][A-Z0-9_]{0,39}$/.test(String(e.code || '')) ? String(e.code) : '';
+  const ticketText = String(e.ticket === undefined || e.ticket === null ? '' : e.ticket).trim();
+  const ticket = /^\d{1,7}$/.test(ticketText) ? Number(ticketText) : '';
+  let detail = e.detail === undefined || e.detail === null ? '' : redactSecrets_(String(e.detail));
+  detail = detail.replace(/[\u0000-\u001f\u007f]+/g, ' ');
+  if (detail.length > LOG_DETAIL_MAX) detail = detail.slice(0, LOG_DETAIL_MAX - 3) + '...';
+  return {
+    at: new Date(),
+    level: level,
+    action: action,
+    ticket: ticket,
+    code: code,
+    detail: detail,
+    refused: refused.map(function (k) {
+      return /^[A-Za-z0-9_]{1,30}$/.test(k) ? k : '?';
+    }),
+  };
+}
+
+/**
+ * Removes secret-looking text (§5.2 log rules): the PIN and script secrets by value, session tokens,
+ * bearer tokens, URLs (keeps the host only, so upload URIs and ticket links are gone), email addresses,
+ * ticket-link fragments, and any 20+ character token mixing letters and digits (keys, nonces, ids).
+ */
+function redactSecrets_(text) {
+  let s = String(text);
+  let secrets = [];
+  try {
+    const p = scriptProps_();
+    secrets = [p.getProperty(PROP.PIN), p.getProperty(PROP.HMAC_SECRET), p.getProperty(PROP.LINK_SECRET)];
+  } catch (err) {
+    secrets = [];
+  }
+  secrets.forEach(function (v) {
+    if (v && String(v).length >= 4) s = s.split(String(v)).join('[redacted]');
+  });
+  s = s.replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+  s = s.replace(/\bv1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[session]');
+  s = s.replace(/https?:\/\/[^\s"'<>]+/gi, function (url) {
+    const m = /^(https?:\/\/[^\/?#\s"'<>]+)/i.exec(url);
+    return (m ? m[1] : 'url') + '/[redacted]';
+  });
+  s = s.replace(/[^\s@<>"'(),;:\[\]]+@[^\s@<>"'(),;:\[\]]+\.[A-Za-z]{2,}/g, '[email]');
+  s = s.replace(/#\d{4,7}\.[A-Za-z0-9_-]{22}/g, '#[link]');
+  s = s.replace(/[A-Za-z0-9_-]{20,}/g, function (t) {
+    return /[0-9]/.test(t) && /[A-Za-z]/.test(t) ? '[redacted]' : t;
+  });
+  return s;
+}
+
+// ---- src/triggers.gs ----
+/**
+ * Trigger entry points. setup() installs them; their bodies land in later tasks.
+ * - tick: every 5 minutes (§11 steps 1-6): task B7.
+ * - daily: 03:00 America/Chicago (§11, §11.1): task B8.
+ * - onOwnerEdit: installable on-edit trigger signing Brian's UI edits (§11.2): task B7. Until then nothing is
+ *   signed, so desk text stays held (fail safe).
+ */
+
+function tick() {}
+
+function daily() {}
+
+function onOwnerEdit(e) {}
 
 // ---- src/util.gs ----
 /**
@@ -302,6 +833,24 @@ function constantTimeEqual_(a, b) {
     diff |= (i < x.length ? x.charCodeAt(i) : 0) ^ (i < y.length ? y.charCodeAt(i) : 0);
   }
   return diff === 0;
+}
+
+/**
+ * sig(parts) (§10): lowercase hex of HMAC-SHA256(value = JSON.stringify(parts), key = HMAC_SECRET), the
+ * owner-approval and recipient signature. Build parts the same way on both sides: ticket = Number(cell),
+ * text = String(cell) exactly as stored (no trim).
+ */
+function sig_(parts) {
+  const secret = getProp_(PROP.HMAC_SECRET);
+  if (!secret) throw new Error('HMAC_SECRET missing: run setup');
+  return bytesToHex_(Utilities.computeHmacSha256Signature(JSON.stringify(parts), secret));
+}
+
+/** True if `signature` is sig_(parts); constant-time. A blank signature never matches. */
+function sigMatches_(parts, signature) {
+  const s = signature === null || signature === undefined ? '' : String(signature);
+  if (!/^[0-9a-f]{64}$/.test(s)) return false;
+  return constantTimeEqual_(sig_(parts), s);
 }
 
 function isDate_(v) {

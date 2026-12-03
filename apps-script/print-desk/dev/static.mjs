@@ -56,7 +56,12 @@ export function serveDesk(req, res, url, { root = REPO_ROOT } = {}) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
   const desk = findDeskName(root);
   if (!desk) return false;
-  let path = decodeURIComponent(url.pathname);
+  let path;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    return false;
+  }
   if (path === '/') {
     res.writeHead(302, { Location: `/${desk}/${url.search}` });
     res.end();
