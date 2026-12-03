@@ -99,13 +99,14 @@ The path is not a secret (the repo is public); the PIN and link keys are the con
 | `GATE_FAILS` | runtime | JSON array of epoch-ms of wrong PINs in the last 15 min |
 | `GATE_LOCKED_UNTIL` | runtime | epoch-ms; deleting it (or `unlockGate()`) unlocks |
 | `GATE_LOCK_MAILED_AT` | runtime | epoch-ms of the last `lockout` email (at most one per 24 h, §7) |
-| `DAY_COUNTERS` | runtime | `{"day":"2026-12-03","tickets":0,"uploadBytes":0,"replies":0,"ownerMails":0}` (script time zone); `uploadBytes` counts bytes **received**, not declared (§8.1) |
+| `DAY_COUNTERS` | runtime | `{"day":"2026-12-03","tickets":0,"uploadBytes":0,"uploadStarts":0,"replies":0,"ownerMails":0}` (script time zone, America/Chicago). `uploadBytes` = chunk bytes **reserved under the lock before each Drive PUT**, less only what Drive's `308 Range` shows it didn't keep; `uploadStarts` = `upload.start` calls that reached Drive, never given back (§8.1.1). Every write is a read-modify-write of the whole JSON, so **every writer holds the script lock** (§8.1.2) |
 | `LAST_DIGEST_AT` | runtime | epoch-ms of the last `owner_digest` (at most one per hour, §9) |
 | `UPLOADS_PAUSED` | `daily` | `low-storage` while Drive free space < 2 GB (§11); cleared by `daily` at ≥ 2.5 GB |
-| `UPLOAD_URI_<uploadId>` | runtime | Drive resumable session URI (§8.1); deleted on complete, fail or purge. **Never in the Sheet** |
+| `UPLOAD_URI_<uploadId>` | runtime | Drive resumable session URI (§8.1); deleted on complete, fail or purge. **Never in the Sheet**. At most 100 live when a start is let through, so ≤ 130 at any time (§8.1.1 I-START) |
 | `DESK_OPEN` | Brian, optional | unset, blank or `true` = open; **anything else** (`false`, `no`, a typo) closes the gate (`GATE_CLOSED`): fail closed |
 | `OWNER_DIGEST` | Brian, optional | `off` stops digest emails |
 | `LIMIT_TICKETS_PER_DAY` / `LIMIT_UPLOAD_MB_PER_DAY` / `LIMIT_REPLIES_PER_DAY` | optional | defaults 15 / 100 / 100 |
+| `LIMIT_UPLOAD_STARTS_PER_DAY` | optional | default 80 (15 tickets × 4 files + 20 restarts); raise it with `LIMIT_TICKETS_PER_DAY`. Values above 200 are read as 200 (keeps I-START inside F4/F3) |
 | `LIMIT_REPLIES_PER_TICKET_PER_DAY` / `LIMIT_OWNER_MAILS_PER_DAY` | optional | defaults 10 / 15 |
 
 ### 5.2 Sheet "Print Desk inbox"
@@ -227,6 +228,12 @@ an unknown `RATE_LIMITED.scope` like `"day"`.
    are `null` unless Brian's signature matches (finding 1). Desk bodies ≤ 2,000 chars (was "page shows 5,000").
 7. `gate.unlock`: a weak PIN in the property also gives `GATE_CLOSED` (finding 7).
 
+**Change from M2 security review (2026-12-03, §8.1.1).** `upload.chunk` may return `RATE_LIMITED{scope:"day"}`
+when the chunk would take the day's reserved upload bytes past cap + 40 MiB; the upload is then `failed`. The
+client shows the same "can't take files today" text as on `upload.start` and doesn't resume or restart that file.
+`upload.start` also returns `RATE_LIMITED{scope:"day"}` when the day's start count or the live-URI ceiling is
+reached. B4.1 adds `upload.chunk/RATE_LIMITED-day` to `contract/examples.json`.
+
 ### 6.1 Actions
 **`health`** (also `GET`)
 `{v,action:"health"}` → `{ "service":"print-desk", "v":1 }`. Says nothing about the gate (closed, locked or open).
@@ -254,7 +261,8 @@ req  { "v":1, "action":"upload.chunk", "session":"…", "uploadId":"…", "offse
 data { "received":4194304, "complete":false }        // complete:true on the last chunk
 errors SESSION_* · UPLOAD_NOT_FOUND (unknown, other session, or failed) · UPLOAD_OFFSET {expectedOffset} ·
        FILE_TYPE (magic bytes, offset 0) · FILE_TOO_BIG (past declared size) · UPLOAD_FAILED (Drive error; restart
-       from upload.start) · BUSY (a chunk of this upload is already in flight)
+       from upload.start) · BUSY (a chunk of this upload is already in flight, or the lock is busy) ·
+       RATE_LIMITED{scope:"day"} (today's upload bytes are used up, §8.1.1; the upload is failed: don't resume or restart today)
 ```
 Retry rule: on a network error resend the same chunk; if the answer is `UPLOAD_OFFSET`, continue from
 `expectedOffset` (the earlier send landed).
@@ -374,7 +382,9 @@ refused while it is closed, but a session that hasn't reached `exp` works again 
 depend on the gate; `rotateLinkSecret()` or `send_new_link` revoke links). The full stop is archiving the web-app
 deployment (Deploy > Manage deployments > Archive), named as such in the D2 rollback plan.
 Per-session counters in `CacheService` (`sess:<sid>`, 2 h): ≤ 8 `upload.start`,
-≤ 40 MB declared. Cache eviction only resets these soft limits; the daily caps in `DAY_COUNTERS` are durable.
+≤ 40 MB declared across the session's uploads that haven't failed (a failed upload's `size_declared` is given back,
+§8.1.1 R5; starts are never given back). Cache eviction only resets these soft limits; they bound nothing on their
+own, because anyone with the PIN can open more sessions. The bounds are the durable day caps in `DAY_COUNTERS` (§8.1.1).
 `SESSION_USED`: a ticket row exists with this `sys_session_id` (checked with a TextFinder).
 
 **Min fill time:** `submit` requires `now - iat ≥ 15 s`, measured on the server from the session, so a script can't
@@ -382,9 +392,13 @@ fake it. The page also keeps a client-side timer only for UX.
 
 ## 8. Uploads
 ### 8.1 Flow
-1. `upload.start`: check session, role, extension (§8.3), `size` (1 byte to role max), per-session caps, and
-   `UPLOADS_PAUSED` unset and `DAY_COUNTERS.uploadBytes + size ≤ LIMIT_UPLOAD_MB_PER_DAY` (else
-   `RATE_LIMITED{scope:"day"}`). Nothing is added to the day counter here (declared sizes must not burn the cap).
+1. `upload.start`: check session, role, extension (§8.3), `size` (1 byte to role max). Then, in **one** script-lock
+   hold (`BUSY` if busy 10 s; nothing counted, nothing fetched), in this order: per-session caps
+   (`RATE_LIMITED{scope:"session"}`); `UPLOADS_PAUSED` unset; fewer than 100 live `UPLOAD_URI_*` keys;
+   `DAY_COUNTERS.uploadBytes + size ≤ cap`; `DAY_COUNTERS.uploadStarts < LIMIT_UPLOAD_STARTS_PER_DAY` (each of the last
+   four else `RATE_LIMITED{scope:"day"}`). Only when all pass: `uploadStarts += 1` and the session's `{starts+1,
+   bytes+size}`. No bytes are added to `uploadBytes` here (declared sizes must not burn the cap); the start itself is
+   counted before the fetch and never given back, because the fetch, row and property it costs are spent either way.
    Start a Drive resumable session in `_staging` with `X-Upload-Content-Type` and `X-Upload-Content-Length = size`.
    The returned URI must start with `https://www.googleapis.com/upload/drive/v3/files?` and contain
    `upload_id=` (else `UPLOAD_FAILED`); store it in Script Properties `UPLOAD_URI_<uploadId>`, never in the Sheet.
@@ -393,19 +407,154 @@ fake it. The page also keeps a client-side timer only for UX.
    `CacheService` holds `inflight:<uploadId>` → `BUSY`; else put it (TTL 120 s) and release the lock. `offset` must
    equal `bytes_received`. Decode base64 (`Utilities.base64Decode`); length must be `chunkSize` unless
    `offset + len == size`; never beyond `size`. At `offset == 0` run the magic-byte check (§8.3) first; on failure
-   mark `failed`, don't forward. Re-check the URI prefix, then `PUT` the bytes to it with
+   mark `failed`, don't forward. Re-check the URI prefix. **Reserve (R1, §8.1.1)** `len` bytes of today's cap under
+   the script lock; refused → `RATE_LIMITED{scope:"day"}`, upload `failed`, nothing forwarded. Then `PUT` the bytes to it with
    `Content-Range: bytes <offset>-<offset+len-1>/<size>`, `followRedirects:false`, `muteHttpExceptions:true` and
    **no `Authorization` header** (the session URI is its own credential, so a bad URI never receives Brian's token).
    `308` → `bytes_received` = end of Drive's `Range: bytes=0-<last>` header + 1 (no `Range` = 0), never the client's
    numbers. `200/201` → read the file id, `GET files/<id>?fields=size` (this call does carry the token), require
    `size == size_declared`, mark `complete`, delete the URI property. Anything else → `failed`, delete the URI
-   property, `UPLOAD_FAILED`. Under the lock: `DAY_COUNTERS.uploadBytes += len` for bytes Drive accepted, then delete
-   `inflight:<uploadId>`. An upload that passed `upload.start` may finish even if the day cap is reached meanwhile
-   (overshoot ≤ one session's 40 MB).
+   property, `UPLOAD_FAILED`. Finally (always, in a `finally`), under the lock: the refunds R2 and R5 (§8.1.1), then
+   delete `inflight:<uploadId>`. An upload that passed `upload.start` may finish after the day cap is reached only
+   while the day's reserved total stays ≤ cap + 40 MiB, **shared by all sessions**; past that its next chunk gets
+   `RATE_LIMITED{scope:"day"}` and the upload fails. (This replaces the earlier claim "overshoot ≤ one session's
+   40 MB", which held for one session only: N sessions starting before any bytes arrived could each overshoot, M2
+   security #1, probe 300 MiB against 100.)
 3. `submit` lists the upload ids; each must be `complete` and owned by the session. After the ticket row is written
    (§10), the files are moved from `_staging` to the ticket folder (`PATCH files/<id>?addParents=…&removeParents=…`)
-   and renamed (§5.4), rows become `attached`. A move that fails is retried by `tick` (rows with `ticket` set and
-   status `complete`).
+   and renamed (§5.4), rows become `attached`, after the parent check P1 (§8.1.1). A move that fails is retried by
+   `tick` (rows with `ticket` set and status `complete`).
+
+#### 8.1.1 Storage and start invariants (problem family `print-desk-upload/storage-fill`, 2nd hit)
+Stated by the architect after the family's second hit (S1 #4, then M2 security #1 and #3). Every fix in the family
+is judged against these; a change that touches a writer in §8.1.2 must keep them. "Day" is the `DAY_COUNTERS` day
+(script time zone, America/Chicago; it resets at local midnight, so any rolling 24 h may see two days' allowance).
+`cap` = `LIMIT_UPLOAD_MB_PER_DAY` × 1,048,576 as read at each check; `slack` = `LIMITS.sessionDeclaredBytes` (40 MiB).
+
+**I-STORE (bytes into Brian's Drive).** For each day D:
+*bytes Drive keeps from chunks PUT on D* ≤ `DAY_COUNTERS(D).uploadBytes` ≤ `cap + slack`
+(defaults: 140 MiB per day, ≤ 280 MiB in any rolling 24 h), **whatever the number of sessions, uploads, starts,
+retries, mutex expiries or lock contention, and whatever anyone types into the Sheet**. It holds because:
+- The only code that sends file bytes to Drive is `drive.gs:drivePutChunk_`, and its only caller is
+  `uploads.gs:receiveChunk_`. `upload.start` sends metadata only; Drive creates the file only when the last byte
+  arrives (F7). Folder creation and moves add no bytes.
+- **R1 reserve, before the PUT, under the lock:** immediately before `drivePutChunk_` (after decode, length, offset,
+  magic-byte and URI checks), `withScriptLock_`: `c = dayCounters_()`; if `c.uploadBytes + len > cap + slack` →
+  refuse; else `bumpDayCounter_('uploadBytes', len)` and remember `{day: c.day, len}`. Lock busy → `BUSY`, nothing
+  forwarded. A throw while writing the counter (e.g. a full property store) propagates, so nothing is forwarded:
+  **no PUT without a durable reservation first**. Refused → after the lock, `failUpload_` and
+  `RATE_LIMITED{scope:"day"}`. `len` is the decoded byte count, never a Sheet cell or a client number.
+- **R2 refund, the only decrement:** in `finishChunk_`, under the lock, only when Drive answered `308` with a valid
+  `Range`: subtract `len − max(0, got − offset)` (bytes Drive says it didn't keep), only if `dayCounters_().day`
+  is still the reserved day, never below 0. No refund for `200/201` (also not on a size mismatch: the bytes reached
+  Drive, even if we then delete the file), for fetch errors (`code 0`), for other HTTP codes, or for an unreadable
+  `Range`: Drive may hold those bytes, so they stay counted. Lock busy → skip the refund (overcounting is safe) and
+  log `warn UPLOAD_REFUND_SKIPPED`. This replaces counting after arrival, so M2 #3 (lock busy → bytes never
+  counted) can't happen: the count is in before the bytes leave.
+- The per-upload mutex (`inflight:`) is for offset correctness only. If its 120 s TTL lapses or the cache evicts
+  it, two chunks may both be PUT; each reserved its own `len`, so I-STORE still holds (it overcounts).
+- `UPLOADS_PAUSED` gates **starts only**. Uploads already started may finish, inside `cap + slack`, so a pause
+  set at < 2 GB free lets at most 140 MiB more in that day.
+- **At rest:** files enter `_staging` only by completing an upload (counted above) and leave by attach (P1) or
+  the `daily` sweep (P2) within ~48 h, so staging holds ≤ two days' allowance plus claimed files whose move tick is
+  still retrying. Closed-ticket purge trashes (§11.1), which Drive empties after 30 days; the `daily` storage check
+  is the backstop for everything else in the account.
+
+**I-START (upload starts and what they leave behind).** For each day D:
+- `upload.start` calls that send a Drive request ≤ `min(LIMIT_UPLOAD_STARTS_PER_DAY, 200)` (default 80), whatever
+  the number of sessions: counted under the lock **before** the fetch (§8.1 step 1), never given back. Lock busy
+  → `BUSY` with nothing fetched.
+- Each such call adds ≤ 1 `uploads` row and ≤ 1 `UPLOAD_URI_*` property (row first, then property).
+- **Live `UPLOAD_URI_*` ≤ 130 at any time**, without relying on `daily`: a start is let through only while fewer
+  than 100 keys exist (counted with `getKeys()` under the lock), and at most 30 starts run at once (F2) between
+  the check and `setProp_`. 130 × (43-char key + URI ≤ 2,000 chars, enforced by `isDriveSessionUri_`) ≈ 266 KB,
+  leaving the rest of the 500 KB store (F3) for `NEXT_TICKET`, `DAY_COUNTERS` and the gate keys (< 10 KB). This is
+  what keeps a start flood from breaking those writes (M2 #2).
+- **UrlFetch calls from uploads per day** ≤ starts (1 each) + full 4 MiB chunks ((cap + slack) / 4 MiB = 35 by
+  I-STORE) + final short chunks (≤ 1 per start, plus Drive-reported rewinds, each re-reserved) + size `GET` and
+  mismatch `DELETE` (≤ 2 per start) ≈ 300 at defaults, against 20,000 (F4).
+- **`uploads` rows:** ≤ 80 appended a day; `daily` deletes rows with blank `ticket` and status `purged` once
+  `created_at` is ≥ 7 days old (P2), so unattached rows stay ≤ ~9 days × 80 ≈ 720 (with the 200 ceiling ≤ 1,800),
+  inside §14's 10,000-row assumption. Attached rows grow only with tickets.
+
+**R5 session refund (M2 #5, `print-desk-upload/restart-cap`).** When `upload.chunk` marks an upload `failed` (any
+`failUpload_` path, the size-mismatch path, or an R1 refusal), `finishChunk_`, in the same lock hold as R2,
+subtracts that upload's `size_declared` from `sess:<sid>.bytes` (never below 0). `starts` is never given back.
+Lock busy → skipped and logged (an honest restart may then see `RATE_LIMITED{scope:"session"}`; rare). Safe because
+the session counters are soft (§7): I-STORE and I-START don't depend on them, and restarts stay bounded by 8 starts
+per session and by I-START per day. `daily`'s stale purge doesn't refund (the 2 h cache entry is gone by then).
+
+**P1 parent checks (M2 #4, `print-desk-sheet/trust-boundary`).** A Drive write whose target id was read from a
+Sheet cell (Brian or the Lead can edit any cell) first does `GET files/<id>?fields=id,mimeType,trashed,parents`:
+- `attachUploads_` (`drive_file_id`): move only if `STAGING_FOLDER_ID ∈ parents`. If the ticket folder is already a
+  parent and staging isn't (an earlier move landed but its row write didn't), mark `attached` without moving.
+  Otherwise no Drive write, `log warn PARENT_MISMATCH`, row stays `complete` (listed in the digest by B7).
+- The ticket folder passed to `attachUploads_` from `tick` (`sys_folder_id`) and the closed-ticket purge's
+  `sys_folder_id` (§11.1): must be a live folder with `ROOT_FOLDER_ID ∈ parents` and must not be the root or
+  staging folder (`drive.gs:driveFolderUsable_(id, rootId)` already checks the first part). Else no Drive write,
+  `log warn PARENT_MISMATCH`.
+- Ids from Drive's own responses (the file id from a `200/201` in `receiveChunk_`, the folder id just created in
+  `afterCreate_`) need no check.
+
+**P2 staging sweep (`daily`, §11.1).** Delete targets come from Drive, not the Sheet: list `_staging`'s children
+(`files.list`, `q = '<STAGING_FOLDER_ID>' in parents and trashed = false`, `fields = files(id,createdTime)`, all
+pages) and hard-`DELETE` each file created ≥ 24 h ago, unless an `uploads` row with that `drive_file_id` has
+`ticket` set and status `complete` (claimed, move pending). Rows: every stale row (`isStaleStagingUpload_`) →
+delete its URI property, status `purged`. Orphan URI sweep: read the `UPLOAD_URI_*` keys **first**, then the
+`uploads` rows, and delete each key whose row is missing or not `open` (a start sets its property only after
+appending its row, so a key read first always finds its row in the later read; properties carry no timestamp, so
+"older than 24 h" means the row's `created_at`, handled by the stale-row rule). Then delete `purged` rows with
+blank `ticket` older than 7 days (I-START). Deletes go by `upload_id` re-find (§14 row identity).
+
+#### 8.1.2 Every writer and reader of the state behind I-STORE and I-START (code at `5622028`)
+All paths are in `apps-script/print-desk/src/`. "Lock" = the script lock (`withScriptLock_` or `tryLock`).
+"Change" lists what task B4.1 (docs/tasks) must do; blank = upholds the invariants as is.
+
+| State | File:function | Access | How it upholds I-STORE / I-START | Change |
+|---|---|---|---|---|
+| `DAY_COUNTERS` | `gate.gs:dayCounters_` | read, normalises, new day = zeros | Unparsable → zeros; only the script and Brian (Project Settings) can write it, never the Sheet | Add `uploadStarts: 0` to `fresh` |
+| | `gate.gs:bumpDayCounter_` | read-modify-write, caller holds lock | Whole-JSON write; safe only under the lock | Accept negative `by` for R2; clamp the result at ≥ 0 |
+| | `uploads.gs:actionUploadStart_` | reads `uploadBytes` under lock | Early refusal only (UX); not the enforcement | Add live-URI check, `uploadStarts` check and bump in the same lock hold, before the fetch (§8.1 step 1) |
+| | `uploads.gs:receiveChunk_` | none today: **PUT with no reservation (M2 #1, the bug)** | breaks I-STORE | Add R1 (new `reserveDayBytes_(len)`) right before `drivePutChunk_`; on refusal `failUpload_` + `RATE_LIMITED{day}`; record `{day,len}` and the Drive outcome in `accepted` for `finishChunk_` |
+| | `uploads.gs:finishChunk_` | `uploadBytes += accepted` under `tryLock`, **skipped if busy (M2 #3)** | breaks I-STORE | Replace the add with R2 refund (308 only, same day, ≥ 0) and R5; on busy skip and log `UPLOAD_REFUND_SKIPPED`; always remove the mutex |
+| | `tickets.gs:actionSubmit_` | `tickets` += 1 inside `withScriptLock_` | Under the lock, so no lost update of `uploadBytes`/`uploadStarts` | |
+| | `tickets.gs:actionTicketReply_` | `replies` += 1 inside `withScriptLock_` | same | |
+| | `mail.gs:reserveOwnerMail_` | `ownerMails` += 1 inside `withScriptLock_` | same | |
+| `uploads` rows | `uploads.gs:actionUploadStart_` | append `open` (after the fetch, outside the lock; `appendRow` is atomic) | ≤ 1 row per counted start | |
+| | `uploads.gs:findUploadRow_`, `receiveChunk_` | read; write `bytes_received`, `complete`, `drive_file_id` | I-STORE uses decoded `len`, not `size_declared`/`bytes_received` cells, so a Sheet edit can't widen it | |
+| | `uploads.gs:failUpload_` | write `failed`, delete URI property | Frees a live URI slot | Return `size_declared` to the caller for R5 (or set a flag in `accepted`) |
+| | `tickets.gs:findSessionUploads_`, `claimUploads_` | read; write `ticket` under lock | No bytes, no starts | |
+| | `uploads.gs:attachUploads_` (from `tickets.gs:afterCreate_`, later `tick` step 4) | read; write `attached`; Drive move by `drive_file_id` cell | Moves only; P1 | Add P1 (staging parent; already-moved case) |
+| | `tickets.gs:ticketFiles_` | read | none | |
+| | `uploads.gs:isStaleStagingUpload_`, `purgeStagingUpload_` (B8 hook) | read; write `purged`; **`DELETE` by `drive_file_id` cell (M2 #4)** | Trust-boundary gap | Per P2: deletes come from the staging listing; `purgeStagingUpload_` keeps only the URI delete + `purged` write; never deletes an id it didn't find in staging |
+| | `triggers.gs:daily` (empty, B8) | — | — | P2 sweep, orphan sweep, 7-day `purged` row delete |
+| | `triggers.gs:tick` (empty, B7) | — | — | Step 4 retry calls `attachUploads_` with a P1-checked `sys_folder_id` |
+| | Brian / the Lead (Sheet) | any cell | I-STORE and I-START read no Sheet cell; P1/P2 cover Drive targets | |
+| `UPLOAD_URI_*` | `uploads.gs:actionUploadStart_` | set after the row | ≤ 1 per counted start; live cap 100 at check | Live-key count under the lock (§8.1 step 1) |
+| | `uploads.gs:receiveChunk_` | read; delete on complete | Prefix-checked (`drive.gs:isDriveSessionUri_`, ≤ 2,000 chars) | |
+| | `uploads.gs:failUpload_`, `purgeStagingUpload_` | delete | Frees slots | |
+| | `triggers.gs:daily` (B8) | orphan delete | Keys first, then rows (P2) | Build per P2 |
+| | `sheet.gs` log writer | drops `uri` fields | Never in the Sheet | |
+| `_staging` folder | `setup.gs:ensureFolders_` | create, set `STAGING_FOLDER_ID` | No bytes | |
+| | `drive.gs:driveStartResumable_` (from `actionUploadStart_`) | session with parent staging | Metadata only (F7) | |
+| | `drive.gs:drivePutChunk_` (from `receiveChunk_`) | **the only byte writer** | R1 before every call | |
+| | `receiveChunk_` → `drive.gs:driveDeleteFile_` | delete on size mismatch | Id from Drive's response; bytes stay counted | |
+| | `attachUploads_` → `drive.gs:driveMoveFile_` | move out of staging | P1 | see above |
+| | `purgeStagingUpload_` → `driveDeleteFile_`; `daily` (B8) | hard delete | P2 (listing, parent by construction) | Add `drive.gs:driveListChildren_(folderId)` |
+| `UPLOADS_PAUSED` | `uploads.gs:uploadsPaused_` (in `actionUploadStart_`) | read; any non-blank value pauses | Gates starts only; in-flight finish inside `cap + slack` | |
+| | `triggers.gs:daily` (B8) | set < 2 GB free, clear ≥ 2.5 GB | Backstop for the whole account | Build per §11 |
+| `sess:<sid>` (cache) | `uploads.gs:sessionUploadCounts_`, `actionUploadStart_` | read; write under lock | Soft; bounds nothing alone | |
+| | `uploads.gs:finishChunk_` | — | — | R5 refund under the same lock hold |
+| `inflight:<id>` (cache) | `uploads.gs:actionUploadChunk_` set under lock; `finishChunk_` remove | mutex | Offset correctness only; I-STORE doesn't rely on it | |
+
+**Tests B4.1 must add:** N = 12 sessions each start a 25 MiB upload before any bytes, then all send chunks
+interleaved → `uploadBytes` never above `cap + slack` and Drive's fake server never receives more; the chunk that
+would cross gets `RATE_LIMITED{day}` and its row is `failed`; lock busy at reserve → `BUSY` and the fake Drive got
+nothing; lock busy at finish → counter unchanged (overcount), log `UPLOAD_REFUND_SKIPPED`; 308 partial → refund of
+exactly the unkept bytes; refund after midnight skipped; counter write throwing → no PUT; 81st start of the day →
+`RATE_LIMITED{day}` before any fetch, across many sessions; 100 live URI keys → `RATE_LIMITED{day}`; a failed upload's
+restart in the same session isn't refused on declared bytes (R5); attach with a `drive_file_id` outside staging →
+no move, `PARENT_MISMATCH`; B8 sweep deletes only listed staging files.
 
 ### 8.2 Sizes
 `chunkSize` 4,194,304 (16 × 256 KiB, F7); one POST is ≤ ~5.6 MB of base64 plus JSON. A 25 MB model is 7 calls.
@@ -515,8 +664,9 @@ is unguessable without `LINK_SECRET` even if they weren't).
    `sys_emailed_at`, held rows, drafts, `EMAIL_SIG` failures, lock count.
 6. Send pending `outbox` rows (budgets in §9).
 
-**`daily`, 03:00 America/Chicago:** purge (§11.1), hard-delete stale staging uploads, delete orphan
-`UPLOAD_URI_*` properties older than 24 h, trim `log` to 5,000 and `outbox` to rows from the last 90 days, check the
+**`daily`, 03:00 America/Chicago:** purge (§11.1), the staging sweep P2 (§8.1.1: hard-delete staging files from
+Drive's own listing, stale rows → `purged`, orphan `UPLOAD_URI_*` keys whose row is missing or not `open`, `purged`
+unattached rows older than 7 days deleted), trim `log` to 5,000 and `outbox` to rows from the last 90 days, check the
 root folder's permissions list holds only the owner (else `log error SHARING` + owner email), and **check storage**
 (finding 4): `GET about?fields=storageQuota` (F12); if `limit − usage < 2 GB`, set `UPLOADS_PAUSED=low-storage`
 (new `upload.start` calls get `RATE_LIMITED{scope:"day"}`; text-only requests still work) and email the owner once;
@@ -524,13 +674,15 @@ at ≥ 2.5 GB free, clear it. If `about` fails or returns no `limit`, log and le
 
 ### 11.1 Retention (decided 2026-12-03)
 - **Closed tickets' files:** tickets with `status ∈ {done, cancelled}`, `sys_closed_at ≤ now − 60 days` and blank
-  `sys_files_purged_at`: `PATCH files/<sys_folder_id> {trashed:true}`, set `sys_files_purged_at`, upload rows →
+  `sys_files_purged_at`: after the parent check P1 (§8.1.1: a live folder inside `ROOT_FOLDER_ID`, not the root or
+  staging; else no Drive write, `log warn PARENT_MISMATCH`), `PATCH files/<sys_folder_id> {trashed:true}`, set `sys_files_purged_at`, upload rows →
   `purged`. **Trash, not delete**, because the folder may hold files Brian added himself (a delete would remove them
   past recovery) and Drive empties trash after 30 days. Trash still counts against Brian's storage for those 30 days;
   that is accepted only because the 100 MB/day upload cap and the `daily` storage check (§11) bound it.
 - **Staging:** uploads not attached after 24 h are **hard-deleted** (`DELETE files/<id>`, allowed under `drive.file`
   for app-made files): they skip the trash, so abandoned uploads never sit in Brian's quota. URI property deleted,
-  row `purged`.
+  row `purged`. The ids to delete come from listing `_staging` in Drive, never from the Sheet's `drive_file_id`
+  (P2, §8.1.1).
 - **Links:** a ticket closed ≥ 60 days is `TICKET_NOT_FOUND` (§10). Reopening it (status back to an open state)
   clears `sys_closed_at` and the link works again, with `filesRemoved:true` if the purge ran.
 - **Ticket rows and messages:** kept 1 year after close, then blanked (name, email, title, notes, color note, size,
@@ -648,7 +800,8 @@ disposition and the task that owns each fix are in [`docs/tasks/print-desk.md`](
   `getValue`.
 - **Scale:** sized for tens of tickets a month. Sheet lookups are linear; fine to ~10,000 rows.
 - **Concurrency:** script lock only for gate bookkeeping, counters and ticket allocation (each < 1 s); chunk calls
-  touch only their own row. Web app writes after create are single cells, so they never overwrite a status Brian
+  touch only their own row but take the lock three times, each briefly (mutex, R1 reserve, finish with R2/R5:
+  §8.1.1), so a 25 MB model costs ~21 short lock holds. Web app writes after create are single cells, so they never overwrite a status Brian
   edits at the same moment. **Row identity (M1 review #1):** a row number is only a hint, because Brian or the Lead
   can sort, insert or delete rows between an execution's read and its write. Every write after a read goes through
   the table's `setByKey(keyHeader, key, rowHint, values)` (tickets by `ticket`, uploads by `upload_id`, outbox by
