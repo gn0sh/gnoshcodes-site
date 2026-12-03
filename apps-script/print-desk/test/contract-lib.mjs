@@ -127,6 +127,139 @@ export function fillPlaceholders(value, vars) {
   return { value: fill(value), missing };
 }
 
+/** The request body most fixtures submit (a new print by link, so it needs no upload). */
+export const BASE_REQUEST = {
+  kind: 'new print',
+  title: 'Dishwasher rack clip',
+  modelLink: 'https://www.printables.com/model/1',
+  colors: ['white'],
+  colorNote: '',
+  quantity: 2,
+  size: 'as designed',
+  needBy: '2026-12-20',
+  notes: 'The old clip snapped at the hinge.',
+  name: 'Pat',
+  email: 'pat@example.com',
+};
+
+/** A fresh session through gate.unlock (the real code path). */
+export function unlock(h) {
+  const res = h.call({ v: 1, action: 'gate.unlock', pin: TEST_PIN, hp: '' });
+  if (!res.ok) throw new Error(`fixture: gate.unlock failed: ${JSON.stringify(res)}`);
+  return res.data.session;
+}
+
+export function sidOf(h, session) {
+  return h.run(`verifySession_(${JSON.stringify(session)}).sid`);
+}
+
+/** Creates a ticket through submit (after the 15 s fill time) and returns {ticket, key, row, session, url}. */
+export function makeTicket(h, request = {}, { files = false } = {}) {
+  const session = unlock(h);
+  h.clock.advanceSeconds(20);
+  const uploads = [];
+  if (files) {
+    const sid = sidOf(h, session);
+    uploads.push(seedUpload(h, { sid, role: 'model', name: 'clip.stl' }));
+    uploads.push(seedUpload(h, { sid, role: 'photo', name: 'photo.jpg', size: 400000 }));
+  }
+  const body = { ...BASE_REQUEST, ...(files ? { modelLink: '' } : {}), ...request };
+  const res = h.call({ v: 1, action: 'submit', session, hp: '', request: body, uploads });
+  if (!res.ok) throw new Error(`fixture: submit failed: ${JSON.stringify(res)}`);
+  const ticket = res.data.ticket;
+  const key = res.data.url.slice(res.data.url.indexOf('#') + 1).split('.')[1];
+  return { ticket, key, row: ticketRow(h, ticket), session, url: res.data.url };
+}
+
+export function ticketRow(h, n) {
+  const i = h.rows('tickets').findIndex((r) => Number(r.ticket) === n);
+  if (i < 0) throw new Error(`fixture: no ticket ${n}`);
+  return i + 2;
+}
+
+/** Brian's signature on ready_note / filament_cost as onOwnerEdit (B7) writes it, computed by src/ itself. */
+export function signOwnerText(h, n) {
+  h.apiWrite('tickets', ticketRow(h, n), 'sys_owner_sig', h.run(`sig_(ownerSigParts_(loadTicket_(${n})))`));
+}
+
+/** Appends a desk-side message row; `signed` adds the approval signature onOwnerEdit (B7) would write. */
+export function addDeskMessage(h, n, body, { signed = true, author = 'desk', pickedUp = true, id } = {}) {
+  const sig = signed ? h.run(`sig_(deskSigParts_({ ticket: ${n}, body: ${JSON.stringify(body)} }))`) : '';
+  return h.apiAppend('messages', {
+    ticket: n,
+    author,
+    body,
+    created_at: pickedUp ? new Date(h.clock.now()) : '',
+    sys_msg_id: pickedUp ? id ?? 'd41d8cd98f00b204e9800998ecf8427e' : '',
+    sys_approved_sig: sig,
+  });
+}
+
+/** Seeds an `uploads` row (and a staging file for finished rows); task B4 writes these for real. */
+export function seedUpload(h, { sid, role = 'model', status = 'complete', ticket = '', name = 'clip.stl', size = 1234567, received } = {}) {
+  const uploadId = h.run('randomHex_(32)');
+  const staging = h.props.api.getProperty('STAGING_FOLDER_ID');
+  const done = status !== 'open';
+  const mime = role === 'model' ? 'model/stl' : 'image/jpeg';
+  const fileId = done ? h.drive.seedFile({ name, parents: [staging], mimeType: mime }, Buffer.alloc(8)) : '';
+  h.apiAppend('uploads', {
+    upload_id: uploadId,
+    session_id: sid ?? '',
+    ticket,
+    role,
+    file_name: name,
+    mime,
+    size_declared: size,
+    bytes_received: received ?? (done ? size : 0),
+    status,
+    drive_file_id: fileId,
+    created_at: new Date(h.clock.now()),
+  });
+  return uploadId;
+}
+
+export function setDayCounters(h, values) {
+  const day = h.run('todayLocal_()');
+  h.props.api.setProperty('DAY_COUNTERS', JSON.stringify({ day, tickets: 0, uploadBytes: 0, replies: 0, ownerMails: 0, ...values }));
+}
+
+/** Builds a ticket in a given state: real submit + reply, then Sheet edits standing in for tick and Brian. */
+function ticketFixture(state) {
+  return (h, vars) => {
+    const made = makeTicket(h, state.request, { files: !!state.files });
+    Object.assign(vars, { ticket: made.ticket, key: made.key, ticketRow: made.row });
+    const n = made.ticket;
+    const set = (col, value) => h.apiWrite('tickets', made.row, col, value);
+    if (state.files === 'purged') {
+      h.rows('uploads').forEach((u, i) => {
+        if (Number(u.ticket) === n) h.apiWrite('uploads', i + 2, 'status', 'purged');
+      });
+    }
+    if (state.messages) {
+      h.clock.advanceMinutes(10);
+      const reply = h.call({
+        v: 1, action: 'ticket.reply', ticket: n, key: made.key, body: 'White is fine, thanks!',
+        clientMsgId: '3f2b8c1e-6a4d-4e2f-9b7a-1c0d2e3f4a5b', hp: '',
+      });
+      if (!reply.ok) throw new Error(`fixture: reply failed: ${JSON.stringify(reply)}`);
+      h.clock.advanceMinutes(60);
+      addDeskMessage(h, n, 'Printing it in PETG today.');
+    }
+    if (state.status) {
+      set('status', state.status);
+      set('sys_status_notified', state.status);
+      set('sys_status_changed_at', new Date(h.clock.now()));
+    }
+    if (state.closedDaysAgo !== undefined) set('sys_closed_at', new Date(h.clock.now() - state.closedDaysAgo * 86400000));
+    if (state.purged) set('sys_files_purged_at', new Date(h.clock.now()));
+    if (state.owner) {
+      set('ready_note', 'On the porch shelf, any time after 5 pm.');
+      set('filament_cost', '$1.40 (45 g PETG)');
+      signOwnerText(h, n);
+    }
+  };
+}
+
 /**
  * The `given` fixtures. Each takes (h, vars) and prepares the harness, adding request variables.
  * Fixtures land with the backend task that makes them meaningful (B3: gate and sessions, B4: uploads,
@@ -139,6 +272,72 @@ export const GIVENS = {
   'lock-busy': (h) => {
     h.lock.state.forceBusy = true;
   },
+  // B3: gate and sessions.
+  'gate-locked': (h) => {
+    h.props.api.setProperty('GATE_LOCKED_UNTIL', String(h.clock.now() + 60 * 60 * 1000));
+  },
+  'gate-closed': (h) => {
+    h.props.api.setProperty('DESK_OPEN', 'false');
+  },
+  'pin-weak': (h) => {
+    h.props.api.setProperty('PRINT_DESK_PIN', '123456');
+  },
+  session: (h, vars) => {
+    vars.session = unlock(h);
+    vars.sid = sidOf(h, vars.session);
+    h.clock.advanceSeconds(20);
+  },
+  'session-too-fast': (h, vars) => {
+    vars.session = unlock(h);
+    vars.sid = sidOf(h, vars.session);
+  },
+  'session-expired': (h, vars) => {
+    if (!vars.session) {
+      vars.session = unlock(h);
+      vars.sid = sidOf(h, vars.session);
+    }
+    h.clock.advanceSeconds(7200 + 60);
+  },
+  // B5: submit.
+  'session-used': (h, vars) => {
+    GIVENS.session(h, vars);
+    const res = h.call({ v: 1, action: 'submit', session: vars.session, hp: '', request: BASE_REQUEST, uploads: [] });
+    if (!res.ok) throw new Error(`fixture: submit failed: ${JSON.stringify(res)}`);
+    vars.ticket = res.data.ticket;
+  },
+  'upload-complete:model': (h, vars) => {
+    vars.uploadId = seedUpload(h, { sid: vars.sid, role: 'model', status: 'complete' });
+  },
+  'upload-mid:model': (h, vars) => {
+    vars.uploadId = seedUpload(h, { sid: vars.sid, role: 'model', status: 'open', size: 10485760, received: 4194304 });
+  },
+  'mail-quota-low': (h) => {
+    h.mail.state.quota = 5;
+  },
+  'day-tickets-full': (h) => setDayCounters(h, { tickets: 15 }),
+  'email-ticket-today': (h) => {
+    makeTicket(h, { email: 'PAT@example.com', title: 'An earlier request' });
+  },
+  // B6: ticket page and replies.
+  'ticket:printing': ticketFixture({ status: 'printing', files: 'complete', messages: true }),
+  'ticket:ready': ticketFixture({ status: 'ready', files: 'complete', messages: true, owner: true }),
+  'ticket:new-link-only': ticketFixture({ request: { kind: 'reprint', needBy: '' } }),
+  'ticket:purged-reopened': ticketFixture({ status: 'reviewing', files: 'purged', messages: true, purged: true }),
+  'ticket:closed-60-days': ticketFixture({ status: 'done', closedDaysAgo: 60 }),
+  'nonce-blanked': (h, vars) => {
+    h.apiWrite('tickets', vars.ticketRow, 'sys_link_nonce', '');
+  },
+  'ticket-replies-full': (h, vars) => {
+    const have = h.rows('messages').filter((m) => Number(m.ticket) === vars.ticket && m.author === 'requester').length;
+    for (let i = have; i < 10; i += 1) {
+      const res = h.call({
+        v: 1, action: 'ticket.reply', ticket: vars.ticket, key: vars.key, body: `Reply ${i}`,
+        clientMsgId: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, hp: '',
+      });
+      if (!res.ok) throw new Error(`fixture: reply ${i} failed: ${JSON.stringify(res)}`);
+    }
+  },
+  'day-replies-full': (h) => setDayCounters(h, { replies: 100 }),
 };
 
 /** Base state for every replay: setup() has run (B2) and Brian has set the fake PIN. */

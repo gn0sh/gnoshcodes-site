@@ -12,8 +12,8 @@
 const SERVICE_NAME = 'print-desk';
 const API_VERSION = 1;
 
-/** Set to the real desk folder when the frontend picks it (task F1). The fragment `#<n>.<key>` is appended. */
-const TICKET_PAGE_URL = 'https://gnoshcodes.com/desk-SLUG/ticket.html';
+/** The desk's ticket page (folder picked in task F1). The fragment `#<n>.<key>` is appended (§10). */
+const TICKET_PAGE_URL = 'https://gnoshcodes.com/desk-i216781j4t/ticket.html';
 
 /** A request body longer than this is BAD_REQUEST (§6). */
 const MAX_BODY_CHARS = 6000000;
@@ -35,7 +35,17 @@ const LIMITS = {
   gateFailWindowMs: 15 * 60 * 1000,
   gateFailsToLock: 5,
   gateLockMs: 60 * 60 * 1000,
+  lockMailEveryMs: 24 * 60 * 60 * 1000, // at most one lockout email per 24 h (§7)
+  deskBodyMax: 2000, // signed desk text shown or emailed (§11.2)
+  readyNoteMax: 500,
+  filamentCostMax: 80,
+  linkClosedDays: 60, // a ticket closed this long is TICKET_NOT_FOUND (§10, §11.1)
+  mailReserve: 5, // requester mail only while the remaining quota is above this (§9)
+  mailMaxAttempts: 5,
 };
+
+/** Sender name on every email (§9). */
+const MAIL_FROM_NAME = 'gnoshcodes print desk';
 
 /** Script Property defaults for the optional daily caps (§5.1). */
 const LIMIT_DEFAULTS = {
@@ -67,6 +77,27 @@ const PROP = {
   DESK_OPEN: 'DESK_OPEN',
   OWNER_DIGEST: 'OWNER_DIGEST',
 };
+
+/**
+ * Common PINs and passwords refused as PRINT_DESK_PIN (§7, S1 finding 7), lowercase. Repeated characters,
+ * straight runs (123456, abcdef, 987654) and repeated 1-3 character blocks (121212, 123123) are caught by
+ * rule in gate.gs and need no entry here.
+ */
+const WEAK_PINS = [
+  'password', 'password1', 'password12', 'password123', 'passw0rd', 'p@ssw0rd', 'p@ssword', 'pa55word',
+  'qwerty', 'qwerty1', 'qwerty12', 'qwerty123', 'qwertyui', 'qwertyuiop', 'asdfgh', 'asdfghjk', 'asdfghjkl',
+  'zxcvbn', 'zxcvbnm', '1qaz2wsx', 'qazwsx', 'q1w2e3r4', '1q2w3e4r', '1q2w3e4r5t', 'q1w2e3r4t5', 'a1b2c3',
+  'abc123', 'abcd1234', '123abc', 'letmein', 'letmein1', 'welcome', 'welcome1', 'iloveyou', 'monkey',
+  'dragon', 'master', 'sunshine', 'princess', 'football', 'baseball', 'superman', 'batman', 'trustno1',
+  'shadow', 'michael', 'jennifer', 'hunter', 'hunter2', 'freedom', 'whatever', 'starwars', 'pokemon',
+  'secret', 'changeme', 'default', 'admin', 'admin123', 'administrator', 'login', 'access', 'mustang',
+  'charlie', 'cheese', 'computer', 'internet', 'killer', 'soccer', 'hockey', 'ginger', 'summer', 'winter',
+  'printer', 'printdesk', 'print desk', 'gnoshcodes', '3dprint', '3dprinter', 'filament',
+  '112233', '11223344', '123321', '654456', '159753', '147258', '147258369', '741852', '741852963',
+  '963852', '258456', '159357', '753951', '102030', '100200', '101010', '202020', '696969', '131313',
+  '420420', '123654', '123789', '789456', '456789123', '1234qwer', '000001', '123qwe', 'qwe123',
+  '19691969', '12341234', '11111111', '88888888', '12344321', '1234567a', 'a1234567', 'aa123456',
+];
 
 const KINDS = ['new print', 'reprint', 'fix', 'other'];
 const STATUSES = ['new', 'reviewing', 'queued', 'printing', 'ready', 'done', 'waiting', 'cancelled'];
@@ -307,6 +338,484 @@ function driveFolderUsable_(id, parentId) {
   const f = driveGetFile_(id, 'id,mimeType,trashed,parents');
   if (!f || f.trashed || f.mimeType !== DRIVE_FOLDER_MIME) return false;
   return !parentId || (f.parents || []).indexOf(parentId) >= 0;
+}
+
+// ---- src/gate.gs ----
+/**
+ * Gate, lockout, sessions and daily counters (architecture §7, §5.1; S1 findings 2, 5, 7).
+ * - health says nothing about the gate (finding 5).
+ * - gate.unlock: honeypot, closed/weak PIN, global lockout (Script Properties), constant-time SHA-256 compare.
+ * - Sessions are HMAC-signed tokens keyed on HMAC_SECRET and the PIN hash, so a PIN change ends them all. A lock
+ *   never ends an issued session: session checks don't read GATE_LOCKED_UNTIL.
+ */
+
+function actionHealth_(req) {
+  return { service: SERVICE_NAME, v: API_VERSION };
+}
+
+function actionGateUnlock_(req) {
+  if (typeof req.pin !== 'string' || req.pin.length > 64) throw deskError_('BAD_REQUEST');
+  if (req.hp !== undefined && req.hp !== null && typeof req.hp !== 'string') throw deskError_('BAD_REQUEST');
+  // Not counted as a wrong PIN (§7 step 1).
+  if (req.hp) throw deskError_('BOT_CHECK');
+
+  let lockMailRow = null;
+  const result = withScriptLock_(function () {
+    const p = scriptProps_();
+    const pin = deskPin_();
+    if (pin === null) throw deskError_('GATE_CLOSED');
+
+    const now = Date.now();
+    const lockedUntil = Number(p.getProperty(PROP.GATE_LOCKED_UNTIL) || 0);
+    if (lockedUntil && now < lockedUntil) {
+      throw deskError_('GATE_LOCKED', { retryAfter: isoUtc_(new Date(lockedUntil)) });
+    }
+    if (lockedUntil) p.deleteProperty(PROP.GATE_LOCKED_UNTIL);
+
+    const right = constantTimeEqual_(sha256Hex_(normalizePin_(req.pin)), sha256Hex_(pin));
+    if (!right) {
+      const fails = recentGateFails_(now);
+      fails.push(now);
+      if (fails.length >= LIMITS.gateFailsToLock) {
+        p.setProperty(PROP.GATE_LOCKED_UNTIL, String(now + LIMITS.gateLockMs));
+        p.deleteProperty(PROP.GATE_FAILS);
+        const mailedAt = Number(p.getProperty(PROP.GATE_LOCK_MAILED_AT) || 0);
+        const mail = !mailedAt || now - mailedAt >= LIMITS.lockMailEveryMs;
+        logEvent_({ level: 'warn', action: 'gate.unlock', code: 'GATE_LOCK', detail: mail ? 'owner emailed' : 'repeat lock, not emailed' });
+        if (mail) {
+          p.setProperty(PROP.GATE_LOCK_MAILED_AT, String(now));
+          lockMailRow = queueMail_('lockout', '', '');
+        }
+      } else {
+        p.setProperty(PROP.GATE_FAILS, JSON.stringify(fails));
+      }
+      return null;
+    }
+    p.deleteProperty(PROP.GATE_FAILS);
+    return issueSession_(pin, now);
+  });
+
+  if (result === null) {
+    // The lockout email goes out after the lock is released; if it can't, tick sends it from the outbox.
+    if (lockMailRow) trySendOutboxRow_(lockMailRow);
+    throw deskError_('PIN_WRONG');
+  }
+  return {
+    session: result.token,
+    expiresAt: isoUtc_(new Date(result.exp * 1000)),
+    chunkSize: LIMITS.chunkSize,
+    limits: {
+      modelMaxBytes: LIMITS.modelMaxBytes,
+      photoMaxBytes: LIMITS.photoMaxBytes,
+      maxPhotos: LIMITS.maxPhotos,
+      noteMax: LIMITS.noteMax,
+    },
+  };
+}
+
+/** Input and stored PIN are compared after trim and NFC (§7 step 4). */
+function normalizePin_(pin) {
+  return String(pin).trim().normalize('NFC');
+}
+
+/**
+ * The usable PIN, or null when the desk is closed: PIN unset, shorter than 6, weak, or DESK_OPEN=false (§7 step 2).
+ * The PIN is never logged or returned.
+ */
+function deskPin_() {
+  const p = scriptProps_();
+  const open = p.getProperty(PROP.DESK_OPEN);
+  if (open !== null && String(open).trim().toLowerCase() === 'false') return null;
+  const raw = p.getProperty(PROP.PIN);
+  if (raw === null) return null;
+  const pin = normalizePin_(raw);
+  if (pin.length < 6 || isWeakPin_(pin)) return null;
+  return pin;
+}
+
+/**
+ * Weak (§7, S1 finding 7), compared lowercased after trim: one repeated character; a run of consecutive
+ * ascending or descending digits or letters (digits may wrap 9-0, as in 1234567890); a repeat of a 1-3
+ * character block; or in WEAK_PINS.
+ */
+function isWeakPin_(pin) {
+  const s = String(pin).trim().toLowerCase();
+  if (s.length === 0) return true;
+  if (/^(.)\1*$/.test(s)) return true;
+  if (/^(.{1,3})\1+$/.test(s)) return true;
+  if (WEAK_PINS.indexOf(s) >= 0) return true;
+  return isSequential_(s);
+}
+
+function isSequential_(s) {
+  if (s.length < 2) return false;
+  const digits = /^[0-9]+$/.test(s);
+  const letters = /^[a-z]+$/.test(s);
+  if (!digits && !letters) return false;
+  function step(a, b) {
+    let d = b.charCodeAt(0) - a.charCodeAt(0);
+    if (digits && a === '9' && b === '0') d = 1;
+    if (digits && a === '0' && b === '9') d = -1;
+    return d;
+  }
+  const dir = step(s.charAt(0), s.charAt(1));
+  if (dir !== 1 && dir !== -1) return false;
+  for (let i = 1; i < s.length; i += 1) {
+    if (step(s.charAt(i - 1), s.charAt(i)) !== dir) return false;
+  }
+  return true;
+}
+
+/** Wrong-PIN times within the last 15 minutes (a malformed property counts as none). */
+function recentGateFails_(now) {
+  let list = [];
+  try {
+    const parsed = JSON.parse(getProp_(PROP.GATE_FAILS) || '[]');
+    if (Array.isArray(parsed)) list = parsed;
+  } catch (err) {
+    list = [];
+  }
+  return list
+    .map(Number)
+    .filter(function (t) {
+      return Number.isFinite(t) && t > now - LIMITS.gateFailWindowMs && t <= now;
+    });
+}
+
+/** Session signing key (§7): HMAC_SECRET + "|" + hex(SHA-256(PIN)). Changing the PIN changes the key. */
+function sessionKey_(pin) {
+  const secret = getProp_(PROP.HMAC_SECRET);
+  if (!secret) throw new Error('HMAC_SECRET missing: run setup');
+  return secret + '|' + sha256Hex_(pin);
+}
+
+function signSessionPayload_(payload, pin) {
+  return base64UrlNoPad_(Utilities.computeHmacSha256Signature(payload, sessionKey_(pin)));
+}
+
+/** Issues `v1.<payload>.<sig>` with a fresh 32-hex sid, valid for 2 hours. */
+function issueSession_(pin, nowMs) {
+  const iat = Math.floor(nowMs / 1000);
+  const claims = { sid: randomHex_(32), iat: iat, exp: iat + LIMITS.sessionSeconds };
+  const payload = base64UrlNoPad_(Utilities.newBlob(JSON.stringify(claims)).getBytes());
+  return { token: 'v1.' + payload + '.' + signSessionPayload_(payload, pin), sid: claims.sid, iat: claims.iat, exp: claims.exp };
+}
+
+/**
+ * Verifies a session token: signature first (constant time), then expiry. Returns {sid, iat, exp}.
+ * SESSION_INVALID: malformed, bad signature, PIN changed, or the desk closed (PIN removed or weak, DESK_OPEN=false).
+ * SESSION_EXPIRED: valid signature, past exp. The gate lockout is deliberately not consulted (§7).
+ */
+function verifySession_(token) {
+  if (typeof token !== 'string' || token.length > 512) throw deskError_('SESSION_INVALID');
+  const m = /^v1\.([A-Za-z0-9_-]{16,400})\.([A-Za-z0-9_-]{43})$/.exec(token);
+  if (!m) throw deskError_('SESSION_INVALID');
+  const pin = deskPin_();
+  if (pin === null) throw deskError_('SESSION_INVALID');
+  if (!constantTimeEqual_(signSessionPayload_(m[1], pin), m[2])) throw deskError_('SESSION_INVALID');
+  let claims;
+  try {
+    claims = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(padBase64_(m[1]))).getDataAsString());
+  } catch (err) {
+    throw deskError_('SESSION_INVALID');
+  }
+  if (
+    !claims ||
+    typeof claims.sid !== 'string' ||
+    !/^[0-9a-f]{32}$/.test(claims.sid) ||
+    !Number.isInteger(claims.iat) ||
+    !Number.isInteger(claims.exp)
+  ) {
+    throw deskError_('SESSION_INVALID');
+  }
+  if (claims.exp <= Math.floor(Date.now() / 1000)) throw deskError_('SESSION_EXPIRED');
+  return { sid: claims.sid, iat: claims.iat, exp: claims.exp };
+}
+
+function padBase64_(s) {
+  const r = s.length % 4;
+  return r === 0 ? s : s + '===='.slice(r);
+}
+
+/**
+ * Today's counters (§5.1 DAY_COUNTERS, script time zone). A new day or an unreadable value starts from zero.
+ * Callers that change a counter hold the script lock.
+ */
+function dayCounters_() {
+  const today = todayLocal_();
+  const fresh = { day: today, tickets: 0, uploadBytes: 0, replies: 0, ownerMails: 0 };
+  let c = null;
+  try {
+    c = JSON.parse(getProp_(PROP.DAY_COUNTERS) || 'null');
+  } catch (err) {
+    c = null;
+  }
+  if (!c || typeof c !== 'object' || c.day !== today) return fresh;
+  Object.keys(fresh).forEach(function (k) {
+    if (k !== 'day' && !(Number.isFinite(Number(c[k])) && Number(c[k]) >= 0)) c[k] = 0;
+    else if (k !== 'day') c[k] = Number(c[k]);
+  });
+  return c;
+}
+
+/** Adds `by` to one of today's counters; the caller holds the script lock. Returns the new value. */
+function bumpDayCounter_(field, by) {
+  const c = dayCounters_();
+  c[field] = (Number(c[field]) || 0) + (by === undefined ? 1 : by);
+  setProp_(PROP.DAY_COUNTERS, JSON.stringify(c));
+  return c[field];
+}
+
+/** Optional Script Property limit (§5.1) with its default. */
+function limit_(name) {
+  return intProp_(name, LIMIT_DEFAULTS[name]);
+}
+
+// ---- src/links.gs ----
+/**
+ * Ticket links (§10). Key = base64url (no padding) of the first 16 bytes of
+ * Utilities.computeHmacSha256Signature(value = "<n>:<nonce>", key = LINK_SECRET): value first, key second, both
+ * UTF-8 strings, the 64-hex secret used as text. 22 characters, 128 bits. Test vector in test/links.test.mjs.
+ * The key is checked before anything else in ticket.get / ticket.reply, and every failure is the same
+ * TICKET_NOT_FOUND (S1 finding 13).
+ */
+
+const LINK_FRAGMENT_ = /^(\d{4,7})\.([A-Za-z0-9_-]{22})$/;
+const NONCE_ = /^[0-9a-f]{32}$/;
+
+function linkKey_(n, nonce) {
+  const secret = getProp_(PROP.LINK_SECRET);
+  if (!secret) throw new Error('LINK_SECRET missing: run setup');
+  const mac = Utilities.computeHmacSha256Signature(String(n) + ':' + String(nonce), secret);
+  return base64UrlNoPad_(mac.slice(0, 16));
+}
+
+function ticketUrl_(n, nonce) {
+  return TICKET_PAGE_URL + '#' + n + '.' + linkKey_(n, nonce);
+}
+
+/** The current link of a ticket record, or null if its nonce is blank or malformed (no link can be made). */
+function ticketLinkFor_(ticket) {
+  const nonce = String(ticket.sys_link_nonce === undefined || ticket.sys_link_nonce === null ? '' : ticket.sys_link_nonce);
+  if (!NONCE_.test(nonce)) return null;
+  return ticketUrl_(Number(ticket.ticket), nonce);
+}
+
+/**
+ * Resolves `ticket` + `key` from a request to a ticket record, or throws TICKET_NOT_FOUND for every failure
+ * alike: bad format, unknown number, blank or short nonce, wrong or revoked key, closed ≥ 60 days.
+ */
+function ticketFromLink_(ticketParam, keyParam) {
+  if ((typeof ticketParam !== 'number' && typeof ticketParam !== 'string') || typeof keyParam !== 'string') {
+    throw deskError_('TICKET_NOT_FOUND');
+  }
+  const m = LINK_FRAGMENT_.exec(String(ticketParam) + '.' + keyParam);
+  if (!m) throw deskError_('TICKET_NOT_FOUND');
+  const n = Number(m[1]);
+  const ticket = loadTicket_(n);
+  if (!ticket) throw deskError_('TICKET_NOT_FOUND');
+  const nonce = String(ticket.sys_link_nonce);
+  // A blank or short nonce never yields a key (so a cleared cell can't open the ticket with HMAC("<n>:")).
+  if (!NONCE_.test(nonce)) throw deskError_('TICKET_NOT_FOUND');
+  if (!constantTimeEqual_(linkKey_(n, nonce), m[2])) throw deskError_('TICKET_NOT_FOUND');
+  if (closedLongAgo_(ticket)) throw deskError_('TICKET_NOT_FOUND');
+  return ticket;
+}
+
+/** done/cancelled with sys_closed_at at least 60 days ago (§11.1). Reopening clears sys_closed_at (tick). */
+function closedLongAgo_(ticket) {
+  const status = normalizeStatus_(ticket.status);
+  if (status !== 'done' && status !== 'cancelled') return false;
+  const closedAt = cellDate_(ticket.sys_closed_at);
+  if (!closedAt) return false;
+  return Date.now() - closedAt.getTime() >= LIMITS.linkClosedDays * 24 * 60 * 60 * 1000;
+}
+
+// ---- src/mail.gs ----
+/**
+ * Emails (§9): the outbox, fixed templates, the recipient check and the two daily budgets.
+ * - Every email is an `outbox` row first; no body and no link are stored, both are rendered at send time.
+ * - No requester-written text ever goes into an email to a requester (S1 finding 3): subject `Print desk #<n>`,
+ *   fixed templates filled with the number, status, link and (B7) Brian's signed text only.
+ * - Requester mail: recipient check against sys_email_sig (finding 6), sent only while the remaining quota is
+ *   above the reserve. Owner mail: at most LIMIT_OWNER_MAILS_PER_DAY (finding 2).
+ * Templates for printing / ready / reply / new_link / owner_digest land with tick (task B7); until then such rows
+ * stay pending.
+ */
+
+const REQUESTER_MAIL_KINDS = ['created', 'printing', 'ready', 'reply', 'new_link'];
+const OWNER_MAIL_KINDS = ['owner_digest', 'lockout'];
+
+const MAIL_FOOTER = [
+  'Keep this link private: anyone with it can see your ticket.',
+  "gnoshcodes doesn't charge for 3D prints.",
+];
+
+/** Appends a pending outbox row and returns its id. */
+function queueMail_(kind, ticket, ref) {
+  const t = requireTable_('outbox');
+  const id = randomHex_(16);
+  t.append({
+    id: id,
+    created_at: new Date(),
+    kind: kind,
+    ticket: ticket === undefined || ticket === null ? '' : ticket,
+    ref: ref || '',
+    to: '',
+    status: 'pending',
+    attempts: 0,
+    sent_at: '',
+    last_error: '',
+  });
+  return id;
+}
+
+/** Tries to send one outbox row now (by id). True if it was sent (now or before). Never throws. */
+function trySendOutboxRow_(id) {
+  try {
+    const t = requireTable_('outbox');
+    const rows = t.findRows('id', id);
+    if (!rows.length) return false;
+    return sendOutboxRow_(t, rows[0]);
+  } catch (err) {
+    logEvent_({ level: 'error', action: 'mail', code: 'MAIL_ERROR', detail: err && err.name === 'DriveError' ? 'drive' : 'send' });
+    return false;
+  }
+}
+
+/**
+ * Sends a pending outbox row if its budget allows; returns true when sent. A row left pending (quota reserve,
+ * owner budget, template not built yet, lock busy) is retried by tick. `to` is filled at send time from the
+ * verified ticket cell (requester) or OWNER_EMAIL (owner), never trusted from the outbox row.
+ */
+function sendOutboxRow_(t, row) {
+  const rec = t.readRow(row);
+  if (String(rec.status) === 'sent') return true;
+  if (String(rec.status) !== 'pending') return false;
+  const kind = String(rec.kind);
+  const ownerEmail = getProp_(PROP.OWNER_EMAIL);
+  let to;
+  let msg;
+
+  if (REQUESTER_MAIL_KINDS.indexOf(kind) >= 0) {
+    if (MailApp.getRemainingDailyQuota() <= LIMITS.mailReserve) return false;
+    const ticket = loadTicket_(Number(rec.ticket));
+    if (!ticket) {
+      failOutboxRow_(t, row, rec, 'NO_TICKET');
+      return false;
+    }
+    if (!recipientVerified_(ticket)) {
+      failOutboxRow_(t, row, rec, 'EMAIL_SIG');
+      return false;
+    }
+    msg = renderRequesterMail_(kind, ticket);
+    if (!msg) return false;
+    if (msg.error) {
+      failOutboxRow_(t, row, rec, msg.error);
+      return false;
+    }
+    to = String(ticket.requester_email);
+  } else if (OWNER_MAIL_KINDS.indexOf(kind) >= 0) {
+    if (!ownerEmail) return false;
+    if (MailApp.getRemainingDailyQuota() < 1) return false;
+    msg = renderOwnerMail_(kind, rec);
+    if (!msg) return false;
+    if (!reserveOwnerMail_()) return false;
+    to = ownerEmail;
+  } else {
+    failOutboxRow_(t, row, rec, 'BAD_KIND');
+    return false;
+  }
+
+  const options = { to: to, subject: msg.subject, body: msg.body, name: MAIL_FROM_NAME };
+  if (ownerEmail) options.replyTo = ownerEmail;
+  try {
+    MailApp.sendEmail(options);
+  } catch (err) {
+    const attempts = (Number(rec.attempts) || 0) + 1;
+    t.setCell(row, 'attempts', attempts);
+    t.setCell(row, 'last_error', 'MAIL_ERROR');
+    if (attempts >= LIMITS.mailMaxAttempts) {
+      t.setCell(row, 'status', 'failed');
+      logEvent_({ level: 'error', action: 'mail', ticket: rec.ticket, code: 'MAIL_FAILED', detail: kind });
+    }
+    return false;
+  }
+  t.setCell(row, 'status', 'sent');
+  t.setCell(row, 'sent_at', new Date());
+  t.setCell(row, 'to', to);
+  return true;
+}
+
+function failOutboxRow_(t, row, rec, code) {
+  t.setCell(row, 'status', 'failed');
+  t.setCell(row, 'last_error', code);
+  logEvent_({ level: 'error', action: 'mail', ticket: rec.ticket, code: code, detail: String(rec.kind) });
+}
+
+/** Takes one unit of today's owner-mail budget under the lock; false when spent or the lock is busy. */
+function reserveOwnerMail_() {
+  try {
+    return withScriptLock_(function () {
+      if (dayCounters_().ownerMails >= limit_('LIMIT_OWNER_MAILS_PER_DAY')) return false;
+      bumpDayCounter_('ownerMails', 1);
+      return true;
+    });
+  } catch (err) {
+    if (isDeskError_(err) && err.deskCode === 'BUSY') return false;
+    throw err;
+  }
+}
+
+/**
+ * Recipient check (§9, finding 6): sys_email_sig must equal sig(["email", n, lower(requester_email)]).
+ * An edited email cell (or a blank signature) sends nothing.
+ */
+function recipientVerified_(ticket) {
+  return sigMatches_(emailSigParts_(ticket.ticket, ticket.requester_email), ticket.sys_email_sig);
+}
+
+function emailSigParts_(n, email) {
+  return ['email', Number(n), String(email).toLowerCase()];
+}
+
+/**
+ * Requester templates. Returns {subject, body}, {error: code} when no link can be made, or null when the kind's
+ * template isn't built yet (B7). Filled only with the number and the link: no title, name, notes or file names.
+ */
+function renderRequesterMail_(kind, ticket) {
+  const n = Number(ticket.ticket);
+  const link = ticketLinkFor_(ticket);
+  if (!link) return { error: 'NO_LINK' };
+  let lines;
+  if (kind === 'created') {
+    lines = ['Your print request is ticket #' + n + '.', '', 'Your ticket page:', link, '', "We'll email you when it's printing and when it's ready."];
+  } else {
+    return null;
+  }
+  return { subject: 'Print desk #' + n, body: lines.concat(['', MAIL_FOOTER[0], MAIL_FOOTER[1]]).join('\n') };
+}
+
+/** Owner templates (lockout now; owner_digest with tick, B7). Never contain the PIN or link keys. */
+function renderOwnerMail_(kind, rec) {
+  if (kind !== 'lockout') return null;
+  const at = isDate_(rec.created_at) ? rec.created_at : new Date();
+  const when = Utilities.formatDate(at, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
+  return {
+    subject: 'Print desk: the PIN gate is locked',
+    body: [
+      'The print desk locked at ' + when + ' (' + Session.getScriptTimeZone() + ') after 5 wrong PINs in 15 minutes.',
+      'It unlocks by itself after 1 hour. People who already got past the PIN can still finish their request.',
+      '',
+      'To unlock now: in the Print Desk inbox Sheet, choose Print desk > Unlock the gate',
+      '(or run unlockGate in the Apps Script editor).',
+      '',
+      'If you think someone is guessing the PIN, change it: Apps Script editor > Project Settings >',
+      'Script properties > PRINT_DESK_PIN. Use 8+ characters or a short phrase. Changing it signs everyone out.',
+      '',
+      'More locks in the next 24 hours are not emailed; the digest counts them.',
+    ].join('\n'),
+  };
 }
 
 // ---- src/setup.gs ----
@@ -558,6 +1067,13 @@ function openTable_(name, required) {
   return makeTable_(name, sheet, cols);
 }
 
+/** openTable_ for request paths: a missing tab or header (already logged as SHEET_SCHEMA) becomes INTERNAL. */
+function requireTable_(name, required) {
+  const t = openTable_(name, required);
+  if (!t) throw new Error('SHEET_SCHEMA ' + name);
+  return t;
+}
+
 function reportSchema_(name, problem) {
   if (name === 'log') {
     console.error('SHEET_SCHEMA log: ' + problem);
@@ -745,6 +1261,569 @@ function redactSecrets_(text) {
     return /[0-9]/.test(t) && /[A-Za-z]/.test(t) ? '[redacted]' : t;
   });
   return s;
+}
+
+// ---- src/tickets.gs ----
+/**
+ * Tickets (§6.1 submit / ticket.get / ticket.reply, §6.3 validation, §10 creation).
+ * - submit: session, honeypot, server-side fill time, validation, uploads, then under the script lock: replay,
+ *   day cap, one ticket per email address per day, counter, row. After the lock: Drive folder, uploads attach
+ *   seam (B4), created email (inline, outbox fallback).
+ * - ticket.get / ticket.reply: the link key is checked before anything else (links.gs). Only signed, in-cap
+ *   owner text is shown (§11.2); draft and note rows never are.
+ */
+
+const URL_HTTPS_ = /^https:\/\/[^\s\/?#:@]+(?::\d{1,5})?(?:[\/?#][^\s]*)?$/i;
+const EMAIL_ = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+const ISO_DAY_ = /^(\d{4})-(\d{2})-(\d{2})$/;
+const UUID_ = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UPLOAD_ID_ = /^[0-9a-f]{32}$/;
+const DAY_MS_ = 24 * 60 * 60 * 1000;
+
+// ---------------------------------------------------------------------------------------------- submit
+
+function actionSubmit_(req) {
+  const session = verifySession_(req.session);
+  if (req.hp !== undefined && req.hp !== null && typeof req.hp !== 'string') throw deskError_('BAD_REQUEST');
+  if (req.hp) throw deskError_('BOT_CHECK');
+
+  // A lost response is retried with the same session: answer with the same ticket, change nothing.
+  const earlier = ticketForSession_(session.sid);
+  if (earlier) return submitReplay_(earlier);
+
+  if (Math.floor(Date.now() / 1000) - session.iat < LIMITS.minFillSeconds) throw deskError_('BOT_CHECK');
+  if (!req.request || typeof req.request !== 'object' || Array.isArray(req.request)) throw deskError_('BAD_REQUEST');
+  if (req.uploads !== undefined && !Array.isArray(req.uploads)) throw deskError_('BAD_REQUEST');
+
+  const r = cleanRequest_(req.request);
+  const uploads = findSessionUploads_(session.sid, req.uploads || []);
+  const fields = validateRequest_(r, uploads.models, uploads.photos);
+  if (Object.keys(fields).length) throw deskError_('VALIDATION', { fields: fields });
+  if (uploads.incomplete.length) throw deskError_('UPLOAD_INCOMPLETE', { uploadIds: uploads.incomplete });
+
+  const created = withScriptLock_(function () {
+    const again = ticketForSession_(session.sid);
+    if (again) return { replay: again };
+    const counters = dayCounters_();
+    if (counters.tickets >= limit_('LIMIT_TICKETS_PER_DAY')) throw deskError_('RATE_LIMITED', { scope: 'day' });
+    const t = requireTable_('tickets');
+    const records = t.readRecords();
+    const email = r.email.toLowerCase();
+    const today = todayLocal_();
+    const tz = Session.getScriptTimeZone();
+    const sameEmailToday = records.some(function (rec) {
+      const at = cellDate_(rec.created_at);
+      return at && String(rec.requester_email).toLowerCase() === email && Utilities.formatDate(at, tz, 'yyyy-MM-dd') === today;
+    });
+    if (sameEmailToday) throw deskError_('RATE_LIMITED', { scope: 'email' });
+
+    // This Sheet is the only ticket counter (§10 step 4): never below NEXT_TICKET or an existing number.
+    let max = 0;
+    records.forEach(function (rec) {
+      const v = Number(rec.ticket);
+      if (Number.isInteger(v) && v > max) max = v;
+    });
+    const n = Math.max(intProp_(PROP.NEXT_TICKET, FIRST_TICKET), max + 1);
+    setProp_(PROP.NEXT_TICKET, n + 1);
+
+    const nonce = randomHex_(32);
+    const now = new Date();
+    const row = t.append({
+      ticket: n,
+      status: 'new',
+      kind: r.kind,
+      title: r.title,
+      requester_name: r.name,
+      requester_email: r.email,
+      model_link: r.modelLink,
+      colors: r.colors.join(', '),
+      color_note: r.colorNote,
+      quantity: r.quantity,
+      size: r.size,
+      need_by: r.needBy,
+      notes: r.notes,
+      created_at: now,
+      last_activity_at: now,
+      sys_status_notified: 'new',
+      sys_status_changed_at: now,
+      sys_link_nonce: nonce,
+      sys_session_id: session.sid,
+      sys_email_sig: sig_(emailSigParts_(n, email)),
+    });
+    bumpDayCounter_('tickets', 1);
+    claimUploads_(uploads.rows, n);
+    const mailId = queueMail_('created', n, '');
+    return { n: n, nonce: nonce, row: row, mailId: mailId };
+  });
+  if (created.replay) return submitReplay_(created.replay);
+
+  logEvent_({ level: 'info', action: 'submit', ticket: created.n, code: 'TICKET_CREATED' });
+  // The ticket exists from here on: problems below are logged and retried by tick, never returned.
+  afterCreate_(created.n, created.row, r.title, uploads.rows);
+  const emailed = trySendOutboxRow_(created.mailId);
+  return { ticket: created.n, url: ticketUrl_(created.n, created.nonce), emailed: emailed, replayed: false };
+}
+
+function submitReplay_(ticket) {
+  const url = ticketLinkFor_(ticket);
+  if (!url) throw deskError_('SESSION_INVALID');
+  return { ticket: Number(ticket.ticket), url: url, emailed: createdMailSent_(Number(ticket.ticket)), replayed: true };
+}
+
+/** The ticket row this session created (SESSION_USED / replay, §7), or null. */
+function ticketForSession_(sid) {
+  const t = requireTable_('tickets');
+  const rows = t.findRows('sys_session_id', sid);
+  return rows.length ? t.readRow(rows[0]) : null;
+}
+
+function createdMailSent_(n) {
+  const t = openTable_('outbox');
+  if (!t) return false;
+  return t.readRecords().some(function (rec) {
+    return String(rec.kind) === 'created' && Number(rec.ticket) === n && String(rec.status) === 'sent';
+  });
+}
+
+/**
+ * Post-create steps outside the lock (§10 step 6): the ticket's Drive folder, its link and the files summary,
+ * then the uploads attach. A Drive failure leaves the folder cells blank and is logged.
+ */
+function afterCreate_(n, row, title, uploadRows) {
+  const t = requireTable_('tickets');
+  try {
+    const rootId = getProp_(PROP.ROOT_FOLDER_ID);
+    if (!rootId) throw new Error('ROOT_FOLDER_ID missing: run setup');
+    const folder = driveCreateFolder_(ticketFolderName_(n, title), rootId);
+    t.setCell(row, 'sys_folder_id', folder.id);
+    t.setCell(row, 'folder_url', folder.webViewLink || '');
+    attachUploads_(n, folder.id, uploadRows);
+  } catch (err) {
+    logEvent_({
+      level: 'error',
+      action: 'submit',
+      ticket: n,
+      code: 'FOLDER_FAILED',
+      detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error',
+    });
+  }
+  t.setCell(row, 'files', filesSummary_(uploadRows));
+}
+
+/** `#1009 <title, first 40 chars, [\/:*?"<>|] removed>` (§5.4). */
+function ticketFolderName_(n, title) {
+  const clean = String(title)
+    .replace(/[\\\/:*?"<>|]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40)
+    .trim();
+  return '#' + n + (clean ? ' ' + clean : '');
+}
+
+/** e.g. `model: clip.stl (1.2 MB); photos: 2`, or blank without uploads (§5.2). */
+function filesSummary_(uploadRows) {
+  const parts = [];
+  uploadRows.forEach(function (u) {
+    if (String(u.role) === 'model') {
+      parts.push('model: ' + u.file_name + ' (' + (Number(u.size_declared) / 1048576).toFixed(1) + ' MB)');
+    }
+  });
+  const photos = uploadRows.filter(function (u) {
+    return String(u.role) === 'photo';
+  }).length;
+  if (photos) parts.push('photos: ' + photos);
+  return parts.join('; ');
+}
+
+/**
+ * Looks up the request's upload ids in the `uploads` tab (§8.1 step 3). Ids that aren't this session's, or are
+ * already claimed by a ticket, are `incomplete` (as are rows not yet `complete`). Roles are counted over every
+ * id the session owns, for the ≤ 1 model / ≤ 3 photos rule.
+ */
+function findSessionUploads_(sid, ids) {
+  const out = { rows: [], incomplete: [], models: 0, photos: 0 };
+  const seen = {};
+  const wanted = [];
+  ids.forEach(function (id) {
+    if (typeof id !== 'string') throw deskError_('BAD_REQUEST');
+    if (!seen[id]) {
+      seen[id] = true;
+      wanted.push(id);
+    }
+  });
+  if (wanted.length > 20) throw deskError_('BAD_REQUEST');
+  if (!wanted.length) return out;
+  const t = requireTable_('uploads');
+  const records = t.readRecords();
+  wanted.forEach(function (id) {
+    const rec = UPLOAD_ID_.test(id)
+      ? records.filter(function (u) {
+          return String(u.upload_id) === id && String(u.session_id) === sid;
+        })[0]
+      : null;
+    if (!rec) {
+      out.incomplete.push(id);
+      return;
+    }
+    if (String(rec.role) === 'model') out.models += 1;
+    else if (String(rec.role) === 'photo') out.photos += 1;
+    if (String(rec.status) === 'complete' && String(rec.ticket) === '') out.rows.push(rec);
+    else out.incomplete.push(id);
+  });
+  return out;
+}
+
+/** Under the lock: marks the session's uploads as belonging to ticket n (status stays `complete` until moved). */
+function claimUploads_(uploadRows, n) {
+  if (!uploadRows.length) return;
+  const t = requireTable_('uploads');
+  uploadRows.forEach(function (u) {
+    t.setCell(u._row, 'ticket', n);
+  });
+}
+
+/**
+ * SEAM for task B4 (§8.1 step 3): move each claimed upload from `_staging` to the ticket folder
+ * (`PATCH files/<id>?addParents=<folderId>&removeParents=<staging>`), rename it (§5.4: `model - <name>`,
+ * `photo 1.jpg` …) and set its row to `attached`. Until B4 lands the rows stay `complete` with `ticket` set,
+ * which is exactly the state tick retries (§11 step 4), so nothing is lost.
+ */
+function attachUploads_(n, folderId, uploadRows) {
+  return uploadRows.length === 0;
+}
+
+// ---------------------------------------------------------------------------------------------- validation
+
+/** §6.3: NFC, control characters except \n removed, Unicode format characters (Cf) removed, trimmed. */
+function cleanText_(value) {
+  if (value === null || value === undefined) return '';
+  return String(value)
+    .normalize('NFC')
+    .replace(/[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/g, '')
+    .replace(/\p{Cf}/gu, '')
+    .trim();
+}
+
+/** The request with every string cleaned; non-strings where text is expected become '' / null (then rejected). */
+function cleanRequest_(raw) {
+  function text(v) {
+    return typeof v === 'string' ? cleanText_(v) : v === undefined || v === null ? '' : { bad: true };
+  }
+  const colors = Array.isArray(raw.colors)
+    ? raw.colors.map(function (c) {
+        return typeof c === 'string' ? cleanText_(c) : '\u0000bad';
+      })
+    : raw.colors === undefined || raw.colors === null
+      ? []
+      : null;
+  let quantity = raw.quantity;
+  if (typeof quantity === 'string' && /^\s*\d+\s*$/.test(quantity)) quantity = Number(quantity);
+  return {
+    kind: text(raw.kind),
+    title: text(raw.title),
+    modelLink: text(raw.modelLink),
+    colors: colors,
+    colorNote: text(raw.colorNote),
+    quantity: quantity === undefined || quantity === null || quantity === '' ? null : quantity,
+    size: text(raw.size),
+    needBy: text(raw.needBy),
+    notes: text(raw.notes),
+    name: text(raw.name),
+    email: text(raw.email),
+  };
+}
+
+/** Returns {field: reason}; reasons are §6.2's `required too_long invalid out_of_range`. Mirrors js/validate.js. */
+function validateRequest_(r, models, photos) {
+  const f = {};
+  function str(name, max, required) {
+    const v = r[name];
+    if (typeof v !== 'string') f[name] = 'invalid';
+    else if (!v) {
+      if (required) f[name] = 'required';
+    } else if (v.length > max) f[name] = 'too_long';
+  }
+
+  if (typeof r.kind !== 'string') f.kind = 'invalid';
+  else if (!r.kind) f.kind = 'required';
+  else if (KINDS.indexOf(r.kind) < 0) f.kind = 'invalid';
+
+  str('title', 120, true);
+  str('modelLink', 500, false);
+  if (!f.modelLink && r.modelLink && !URL_HTTPS_.test(r.modelLink)) f.modelLink = 'invalid';
+
+  const c = r.colors;
+  if (c === null) f.colors = 'invalid';
+  else if (c.length === 0) f.colors = 'required';
+  else if (c.indexOf('any') >= 0) {
+    if (c.length !== 1) f.colors = 'invalid';
+  } else if (c.length > 6) f.colors = 'out_of_range';
+  else {
+    const unique = {};
+    c.forEach(function (x) {
+      if (PALETTE.indexOf(x) < 0 || unique[x]) f.colors = 'invalid';
+      unique[x] = true;
+    });
+  }
+
+  str('colorNote', 200, false);
+  str('size', 100, false);
+
+  const q = r.quantity;
+  if (q === null) f.quantity = 'required';
+  else if (typeof q !== 'number' || !Number.isInteger(q)) f.quantity = 'invalid';
+  else if (q < 1 || q > 20) f.quantity = 'out_of_range';
+
+  str('needBy', 10, false);
+  if (f.needBy === 'too_long') f.needBy = 'invalid';
+  if (!f.needBy && r.needBy) {
+    const day = parseIsoDay_(r.needBy);
+    const today = todayLocal_();
+    if (day === null) f.needBy = 'invalid';
+    else if (r.needBy < today || r.needBy > addDaysIso_(today, 365)) f.needBy = 'out_of_range';
+  }
+
+  str('notes', 2000, false);
+  str('name', 80, true);
+  str('email', 254, true);
+  if (!f.email && !EMAIL_.test(r.email)) f.email = 'invalid';
+
+  if (r.kind === 'new print' && !r.modelLink && models < 1 && !f.modelLink) f.modelLink = 'required';
+  if (models > LIMITS.maxModels) f.model = 'out_of_range';
+  if (photos > LIMITS.maxPhotos) f.photos = 'out_of_range';
+  return f;
+}
+
+/** yyyy-mm-dd of a real calendar day -> epoch ms (UTC midnight), else null. */
+function parseIsoDay_(s) {
+  const m = ISO_DAY_.exec(s);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const t = Date.UTC(y, mo - 1, d);
+  const back = new Date(t);
+  if (back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d) return null;
+  return t;
+}
+
+function addDaysIso_(ymd, days) {
+  return new Date(parseIsoDay_(ymd) + days * DAY_MS_).toISOString().slice(0, 10);
+}
+
+// ---------------------------------------------------------------------------------------------- ticket.get
+
+function actionTicketGet_(req) {
+  const ticket = ticketFromLink_(req.ticket, req.key);
+  return ticketView_(ticket);
+}
+
+/** The requester's view of a ticket (§6.1 ticket.get). */
+function ticketView_(ticket) {
+  const n = Number(ticket.ticket);
+  const createdAt = cellDate_(ticket.created_at);
+  const changedAt = cellDate_(ticket.sys_status_changed_at) || createdAt;
+  const ownerOk = sigMatches_(ownerSigParts_(ticket), ticket.sys_owner_sig);
+  const readyNote = String(ticket.ready_note);
+  const cost = String(ticket.filament_cost);
+  const purged = String(ticket.sys_files_purged_at).trim() !== '';
+  const link = String(ticket.model_link);
+  return {
+    ticket: n,
+    title: cleanText_(ticket.title),
+    kind: KINDS.indexOf(String(ticket.kind)) >= 0 ? String(ticket.kind) : 'other',
+    status: viewStatus_(ticket.status),
+    statusChangedAt: changedAt ? isoUtc_(changedAt) : null,
+    createdAt: createdAt ? isoUtc_(createdAt) : null,
+    needBy: needByText_(ticket.need_by),
+    quantity: Number(ticket.quantity) || 0,
+    colors: colorList_(ticket.colors),
+    colorNote: cleanText_(ticket.color_note),
+    size: cleanText_(ticket.size),
+    modelLink: link && URL_HTTPS_.test(link) ? link : null,
+    notes: cleanText_(ticket.notes),
+    name: cleanText_(ticket.requester_name),
+    emailMasked: maskEmail_(ticket.requester_email),
+    readyNote: ownerOk && readyNote && readyNote.length <= LIMITS.readyNoteMax ? cleanText_(readyNote) || null : null,
+    filamentCost: ownerOk && cost && cost.length <= LIMITS.filamentCostMax ? cleanText_(cost) || null : null,
+    files: purged ? [] : ticketFiles_(n),
+    filesRemoved: purged,
+    canReply: true,
+    messages: visibleMessages_(n),
+  };
+}
+
+/** sig parts of Brian's owner text (§5.2 sys_owner_sig, §11.2); onOwnerEdit (B7) signs with the same parts. */
+function ownerSigParts_(ticket) {
+  return ['owner', Number(ticket.ticket), String(ticket.ready_note), String(ticket.filament_cost)];
+}
+
+/** sig parts of a desk message (§5.2 sys_approved_sig, §11.2). */
+function deskSigParts_(msg) {
+  return ['desk', Number(msg.ticket), String(msg.body)];
+}
+
+/** Lowercased, trimmed status; unknown values read as "reviewing" (§6.1). */
+function viewStatus_(value) {
+  const s = normalizeStatus_(value);
+  return STATUSES.indexOf(s) >= 0 ? s : 'reviewing';
+}
+
+function normalizeStatus_(value) {
+  return String(value === undefined || value === null ? '' : value)
+    .trim()
+    .toLowerCase();
+}
+
+function needByText_(value) {
+  if (isDate_(value)) return Utilities.formatDate(value, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  const s = String(value).trim();
+  return parseIsoDay_(s) === null ? null : s;
+}
+
+function colorList_(value) {
+  return String(value)
+    .split(',')
+    .map(function (c) {
+      return c.trim();
+    })
+    .filter(Boolean);
+}
+
+/** p***@example.com: first character of the local part, then *** (AC-17). */
+function maskEmail_(value) {
+  const s = String(value);
+  const at = s.lastIndexOf('@');
+  if (at < 1) return '***';
+  return s.charAt(0) + '***' + s.slice(at);
+}
+
+/** The ticket's files as the page lists them: model by its sanitized name, photos as `photo k.jpg`. */
+function ticketFiles_(n) {
+  const t = openTable_('uploads');
+  if (!t) return [];
+  const out = [];
+  let photo = 0;
+  t.readRecords().forEach(function (u) {
+    if (Number(u.ticket) !== n || String(u.ticket) === '') return;
+    const status = String(u.status);
+    if (status !== 'complete' && status !== 'attached') return;
+    if (String(u.role) === 'model') out.push({ role: 'model', name: String(u.file_name) });
+    else if (String(u.role) === 'photo') {
+      photo += 1;
+      out.push({ role: 'photo', name: 'photo ' + photo + '.jpg' });
+    }
+  });
+  out.sort(function (a, b) {
+    return a.role === b.role ? 0 : a.role === 'model' ? -1 : 1;
+  });
+  return out;
+}
+
+/**
+ * The thread as the requester sees it (§6.1, §11.2), oldest first: requester rows, and desk rows that tick has picked up
+ * (created_at set), that Brian signed in the Sheets UI, and that are ≤ 2,000 chars. Never draft or note rows.
+ */
+function visibleMessages_(n) {
+  const t = openTable_('messages');
+  if (!t) return [];
+  const out = [];
+  t.readRecords().forEach(function (m) {
+    if (Number(m.ticket) !== n || String(m.ticket).trim() === '') return;
+    const author = normalizeStatus_(m.author);
+    const at = cellDate_(m.created_at);
+    if (!at) return;
+    const body = String(m.body);
+    if (author === 'requester') {
+      if (!String(m.sys_msg_id)) return;
+    } else if (author === 'desk') {
+      if (!body || body.length > LIMITS.deskBodyMax) return;
+      if (!sigMatches_(deskSigParts_(m), m.sys_approved_sig)) return;
+    } else {
+      return;
+    }
+    out.push({ id: String(m.sys_msg_id), author: author, body: cleanText_(body), at: isoUtc_(at), t: at.getTime(), i: out.length });
+  });
+  // Oldest first (AC-10); rows with the same time keep their Sheet order.
+  out.sort(function (a, b) {
+    return a.t - b.t || a.i - b.i;
+  });
+  return out.map(function (m) {
+    return { id: m.id, author: m.author, body: m.body, at: m.at };
+  });
+}
+
+// ---------------------------------------------------------------------------------------------- ticket.reply
+
+function actionTicketReply_(req) {
+  // Key first (S1 finding 13): every other error below implies a valid link.
+  const ticket = ticketFromLink_(req.ticket, req.key);
+  if (req.hp !== undefined && req.hp !== null && typeof req.hp !== 'string') throw deskError_('BAD_REQUEST');
+  if (req.hp) throw deskError_('BOT_CHECK');
+  const n = Number(ticket.ticket);
+  const fields = {};
+  const body = typeof req.body === 'string' ? cleanText_(req.body) : null;
+  if (body === null) fields.body = req.body === undefined || req.body === null ? 'required' : 'invalid';
+  else if (!body) fields.body = 'required';
+  else if (body.length > LIMITS.noteMax) fields.body = 'too_long';
+  if (typeof req.clientMsgId !== 'string' || !UUID_.test(req.clientMsgId)) fields.clientMsgId = 'invalid';
+  if (Object.keys(fields).length) throw deskError_('VALIDATION', { fields: fields });
+  const id = req.clientMsgId.toLowerCase();
+
+  const result = withScriptLock_(function () {
+    const t = requireTable_('messages');
+    const records = t.readRecords();
+    const mine = records.filter(function (m) {
+      return Number(m.ticket) === n && normalizeStatus_(m.author) === 'requester';
+    });
+    const existing = mine.filter(function (m) {
+      return String(m.sys_msg_id).toLowerCase() === id;
+    })[0];
+    if (existing) return { message: existing };
+
+    const today = todayLocal_();
+    const tz = Session.getScriptTimeZone();
+    const todayCount = mine.filter(function (m) {
+      const at = cellDate_(m.created_at);
+      return at && Utilities.formatDate(at, tz, 'yyyy-MM-dd') === today;
+    }).length;
+    if (todayCount >= limit_('LIMIT_REPLIES_PER_TICKET_PER_DAY')) throw deskError_('RATE_LIMITED', { scope: 'ticket' });
+    if (dayCounters_().replies >= limit_('LIMIT_REPLIES_PER_DAY')) throw deskError_('RATE_LIMITED', { scope: 'day' });
+
+    const now = new Date();
+    t.append({ ticket: n, author: 'requester', body: body, created_at: now, sys_msg_id: id });
+    bumpDayCounter_('replies', 1);
+    requireTable_('tickets').setCell(ticket._row, 'last_activity_at', now);
+    return { message: { ticket: n, author: 'requester', body: body, created_at: now, sys_msg_id: id } };
+  });
+  const m = result.message;
+  return {
+    message: { id: String(m.sys_msg_id), author: 'requester', body: cleanText_(m.body), at: isoUtc_(cellDate_(m.created_at) || new Date()) },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------- helpers
+
+/** The `tickets` record with this number (first match), or null. */
+function loadTicket_(n) {
+  if (!Number.isInteger(n) || n < 1) return null;
+  const t = requireTable_('tickets');
+  const col = t.readColumn('ticket');
+  for (let i = 0; i < col.length; i += 1) {
+    if (col[i] !== '' && Number(col[i]) === n) return t.readRow(i + 2);
+  }
+  return null;
+}
+
+/** A Date cell (or an ISO string someone typed) as a Date; blank or unreadable -> null. */
+function cellDate_(value) {
+  if (isDate_(value)) return value;
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value)) {
+    const d = new Date(value);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  return null;
 }
 
 // ---- src/triggers.gs ----

@@ -309,7 +309,7 @@ repeat returns the existing message). `scope:"ticket"` = more than 10 replies on
 | `PIN_WRONG` | wrong PIN | "That PIN didn't work" |
 | `GATE_LOCKED` | lockout; `retryAfter` ISO time | show the time; no retry before it |
 | `GATE_CLOSED` | PIN unset, short or weak, or `DESK_OPEN=false` | "The desk is closed right now" |
-| `SESSION_INVALID` / `SESSION_EXPIRED` | bad signature, PIN changed, or past `expiresAt` | ask for the PIN again, keep form, resume |
+| `SESSION_INVALID` / `SESSION_EXPIRED` | bad signature, PIN changed, desk closed (`INVALID`), or past `expiresAt` (`EXPIRED`) | ask for the PIN again, keep form, resume |
 | `SESSION_USED` | session already made a ticket (only `upload.*`) | ask for the PIN again |
 | `VALIDATION` | `fields: { "<name>": "<reason code>" }` (reasons: `required too_long invalid out_of_range`; too many uploads use field keys `model` and `photos`) | mark fields |
 | `FILE_TYPE` / `FILE_TOO_BIG` | per §8 | message on that file |
@@ -363,7 +363,8 @@ average. The cost is that anyone can lock the gate (§13). **A lock never ends i
 **Session token** `v1.<payload>.<sig>`: `payload` = base64url(JSON `{"sid":"<32 hex>","iat":<s>,"exp":<iat+7200>}`),
 `sig` = base64url(HMAC-SHA256(payload, key)), `key` = `HMAC_SECRET + "|" + hex(SHA-256(PRINT_DESK_PIN))`.
 Verify: split, recompute, constant-time compare, `exp > now`. Changing the PIN changes the key, so every open
-session fails with `SESSION_INVALID`. Per-session counters in `CacheService` (`sess:<sid>`, 2 h): ≤ 8 `upload.start`,
+session fails with `SESSION_INVALID`. So does closing the desk (`DESK_OPEN=false`, or the PIN property removed or
+made weak; decided in B3), so the D2 rollback stops submits at once; a lockout still doesn't. Per-session counters in `CacheService` (`sess:<sid>`, 2 h): ≤ 8 `upload.start`,
 ≤ 40 MB declared. Cache eviction only resets these soft limits; the daily caps in `DAY_COUNTERS` are durable.
 `SESSION_USED`: a ticket row exists with this `sys_session_id` (checked with a TextFinder).
 
