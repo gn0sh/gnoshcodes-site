@@ -48,9 +48,9 @@ test("stepper: main path with done/current/todo; side states show no current ste
 test("rendered stepper marks the current step for screen readers; side state shown", () => {
   const cur = render().findAll((n) => n.getAttribute("aria-current") === "step");
   assert.equal(cur.length, 1);
-  assert.match(cur[0].textContent, /Printing/);
-  assert.match(render({ status: "waiting" }).textContent, /On hold/);
-  assert.match(render({ status: "cancelled" }).textContent, /cancelled/);
+  assert.match(cur[0].textContent, /Printing now/);
+  assert.match(render({ status: "waiting" }).textContent, /Waiting on you/);
+  assert.match(render({ status: "cancelled" }).textContent, /closed/);
 });
 
 test("Ready banner only when ready, with the pickup note", () => {

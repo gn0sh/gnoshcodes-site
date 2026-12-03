@@ -2,7 +2,7 @@
 // this only spares people a round trip. Pure functions, no DOM.
 
 export const KINDS = ["new print", "reprint", "fix", "other"];
-export const KIND_LABELS = { "new print": "New print", reprint: "Reprint", fix: "Fix", other: "Other" };
+export const KIND_LABELS = { "new print": "Something new", reprint: "Another copy of something", fix: "Something broke or needs fixing", other: "Just a question" };
 
 export const STATUS_PATH = ["new", "reviewing", "queued", "printing", "ready", "done"];
 export const STATUS_SIDE = ["waiting", "cancelled"];
