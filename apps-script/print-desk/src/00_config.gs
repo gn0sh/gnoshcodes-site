@@ -50,7 +50,17 @@ const LIMIT_DEFAULTS = {
   LIMIT_REPLIES_PER_DAY: 100,
   LIMIT_REPLIES_PER_TICKET_PER_DAY: 10,
   LIMIT_OWNER_MAILS_PER_DAY: 15,
+  LIMIT_UPLOAD_STARTS_PER_DAY: 80, // 15 tickets x 4 files + 20 restarts (§5.1)
 };
+
+/** LIMIT_UPLOAD_STARTS_PER_DAY above this is read as this (§5.1, §8.1.1 I-START: keeps starts inside F3/F4). */
+const UPLOAD_STARTS_PER_DAY_MAX = 200;
+
+/**
+ * upload.start is let through only while fewer than this many UPLOAD_URI_* properties exist (§8.1.1 I-START):
+ * with at most 30 starts in flight, live keys stay <= 130 and the property store keeps room for the counters.
+ */
+const URI_LIVE_MAX = 100;
 
 const FIRST_TICKET = 1009;
 
