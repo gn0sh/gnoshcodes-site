@@ -54,7 +54,10 @@ const LIMITS = {
   storageResumeBytes: 2.5 * 1024 * 1024 * 1024, // and clear the pause at 2.5 GB free
   uploadRowKeepDays: 7, // unattached purged upload rows are deleted after 7 days (I-START, §8.1.1)
   retentionWarnDays: 300, // B10 (1-year blanking) must be live before a ticket is 365 days closed (§11.1)
-  attachRetryBackoffS: 60 * 60, // a ticket whose file move failed is retried at most hourly
+  attachRetryBackoffS: 60 * 60, // a ticket whose file move failed waits an hour before the next try,
+  attachRetryBackoffMaxS: 5 * 60 * 60, // and 5 hours after repeated failures (e.g. PARENT_MISMATCH), so it logs ≤ 5/day
+  attachFailMemoryS: 6 * 60 * 60, // how long the failure count is kept (the cache maximum; outlives the 5 h wait)
+  attachStuckAfterMs: 60 * 60 * 1000, // claimed uploads still in staging this long are listed in the digest
 };
 
 /** Sender name on every email (§9). */
@@ -627,8 +630,8 @@ function dailyRetentionReminder_() {
  * held back by the owner-mail budget simply reports more when it goes out.
  * It reports: new tickets (number, kind, title, folder link), requester replies (300-character excerpts), desk
  * text held back (unsigned, edited since signing, or too long), drafts the Lead wrote, `EMAIL_SIG` failures,
- * `PARENT_MISMATCH` skips (P1, §8.1.1) and the number of PIN-gate locks since the last digest. Requester text is quoted and labelled "from the requester". No
- * link keys.
+ * uploads stuck in staging (incl. P1 `PARENT_MISMATCH`, §8.1.1), purge skips, and the number of PIN-gate locks
+ * since the last digest. Requester text is quoted and labelled "from the requester". No link keys.
  * "Since the last digest" comes from Sheet cells (sys_owner_notified_at, sys_emailed_at), times (drafts' created_at,
  * log rows after LAST_DIGEST_AT), and for held text, DIGEST_SEEN: {key: fingerprint} of everything held at the last
  * digest, so a held row is reported once per version of its text, not every hour.
@@ -683,7 +686,7 @@ function collectDigest_() {
   if (!tickets || !messages) return null;
   const since = Number(getProp_(PROP.LAST_DIGEST_AT) || 0);
   const max = LIMITS.digestItemsMax;
-  const d = { newTickets: [], moreTickets: 0, replies: [], moreReplies: 0, held: [], seen: {}, drafts: {}, draftCount: 0, sigFails: [], locks: 0, mismatches: [] };
+  const d = { newTickets: [], moreTickets: 0, replies: [], moreReplies: 0, held: [], seen: {}, drafts: {}, draftCount: 0, sigFails: [], locks: 0, mismatches: [], stuck: [] };
   let seenBefore = {};
   try {
     seenBefore = JSON.parse(getProp_(PROP.DIGEST_SEEN) || '{}') || {};
@@ -740,21 +743,44 @@ function collectDigest_() {
     }
   });
 
-  const log = openTable_('log', ['at', 'code', 'ticket']);
+  // Claimed uploads still in `_staging` an hour on (Drive errors, or PARENT_MISMATCH: a Sheet id outside the desk's
+  // folders). Reported once per set of stuck uploads (DIGEST_SEEN), not every hour.
+  const uploads = openTable_('uploads', ['upload_id', 'ticket', 'status', 'created_at']);
+  if (uploads) {
+    const byTicket = {};
+    uploads.readRecords().forEach(function (u) {
+      const n = Number(u.ticket);
+      const at = cellDate_(u.created_at);
+      if (String(u.status) !== 'complete' || String(u.ticket) === '' || !known[n]) return;
+      if (!at || Date.now() - at.getTime() < LIMITS.attachStuckAfterMs) return;
+      (byTicket[n] = byTicket[n] || []).push(String(u.upload_id));
+    });
+    Object.keys(byTicket).forEach(function (n) {
+      const ids = byTicket[n].sort();
+      d.seen['f:' + n] = sha256Hex_(ids.join(',')).slice(0, 16);
+      if (seenBefore['f:' + n] !== d.seen['f:' + n]) d.stuck.push({ n: Number(n), count: ids.length });
+    });
+  }
+
+  const log = openTable_('log', ['at', 'action', 'code', 'ticket']);
   if (log) {
     const at = log.readColumn('at');
     const code = log.readColumn('code');
+    const action = log.readColumn('action');
     const ticket = log.readColumn('ticket');
     for (let i = 0; i < at.length; i += 1) {
       const when = cellDate_(at[i]);
       if (!when || when.getTime() <= since) continue;
       if (code[i] === 'GATE_LOCK') d.locks += 1;
       else if (code[i] === 'EMAIL_SIG' && d.sigFails.indexOf(Number(ticket[i])) < 0 && ticket[i] !== '') d.sigFails.push(Number(ticket[i]));
-      else if (code[i] === 'PARENT_MISMATCH' && d.mismatches.indexOf(Number(ticket[i])) < 0 && ticket[i] !== '') d.mismatches.push(Number(ticket[i]));
+      // Purge skips (daily, once a day); attach skips are covered by the stuck-uploads list above.
+      else if (code[i] === 'PARENT_MISMATCH' && action[i] === 'daily' && d.mismatches.indexOf(Number(ticket[i])) < 0 && ticket[i] !== '') {
+        d.mismatches.push(Number(ticket[i]));
+      }
     }
   }
 
-  d.hasNews = !!(d.newTickets.length || d.replies.length || d.held.length || d.draftCount || d.sigFails.length || d.locks || d.mismatches.length);
+  d.hasNews = !!(d.newTickets.length || d.replies.length || d.held.length || d.draftCount || d.sigFails.length || d.locks || d.mismatches.length || d.stuck.length);
   return d;
 }
 
@@ -818,10 +844,15 @@ function digestBody_(d) {
     lines.push("Ticket #" + n + "'s email was changed in the Sheet; nothing was sent.");
   });
   if (d.sigFails.length) lines.push('');
-  d.mismatches.forEach(function (n) {
-    lines.push('Ticket #' + n + ": a Drive id in the Sheet points outside the desk's folders, so its files were not moved or trashed.");
+  d.stuck.forEach(function (s) {
+    lines.push('Ticket #' + s.n + ': ' + s.count + (s.count === 1 ? ' file has' : ' files have') + " not moved into its folder (a Drive error, or a Drive id in the Sheet that points outside the desk's folders: PARENT_MISMATCH in the log).");
   });
-  if (d.mismatches.length) lines.push('Check its sys_folder_id and the uploads rows; the app never writes to a Drive id it did not make there.', '');
+  d.mismatches.forEach(function (n) {
+    lines.push('Ticket #' + n + ": its sys_folder_id points outside the desk's folders, so its files were not trashed.");
+  });
+  if (d.stuck.length || d.mismatches.length) {
+    lines.push('Check sys_folder_id and the uploads rows; the app never writes to a Drive id that is not in its own folders.', '');
+  }
   if (d.locks) {
     lines.push('The PIN gate locked ' + d.locks + (d.locks === 1 ? ' time' : ' times') + ' since the last digest.', '');
   }
@@ -3201,7 +3232,8 @@ function tickMessages_(deadline) {
 /**
  * §11 step 4 (§8.1 step 3): uploads claimed by a ticket but still in `_staging` (status `complete`). If the ticket's
  * folder was never made (Drive failed at submit), it is made now; a folder id read from the Sheet must pass P1 first
- * (§8.1.1). A ticket whose move fails, or whose folder fails P1, waits an hour.
+ * (§8.1.1), because attachUploads_ trusts the folder id it is given. A ticket whose move fails, or whose folder
+ * fails P1, waits an hour, then 5 h while it keeps failing; the digest lists it (stuck uploads).
  */
 function tickAttachRetries_(deadline) {
   const u = openTable_('uploads');
@@ -3239,7 +3271,16 @@ function tickAttachRetries_(deadline) {
     } catch (err) {
       logEvent_({ level: 'error', action: 'attach', ticket: n, code: 'FOLDER_FAILED', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
     }
-    if (!ok) cache.put('attach:' + n, '1', LIMITS.attachRetryBackoffS);
+    // Backoff: an hour after the first failure, then 5 h while it keeps failing (a PARENT_MISMATCH row stays
+    // `complete` until someone fixes the Sheet; the digest lists such tickets instead of the log filling up).
+    const failsKey = 'attachfails:' + n;
+    if (ok) {
+      cache.remove(failsKey);
+      return;
+    }
+    const fails = (Number(cache.get(failsKey)) || 0) + 1;
+    cache.put(failsKey, String(fails), LIMITS.attachFailMemoryS);
+    cache.put('attach:' + n, '1', fails > 1 ? LIMITS.attachRetryBackoffMaxS : LIMITS.attachRetryBackoffS);
   });
 }
 

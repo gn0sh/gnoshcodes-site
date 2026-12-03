@@ -50,7 +50,10 @@ const LIMITS = {
   storageResumeBytes: 2.5 * 1024 * 1024 * 1024, // and clear the pause at 2.5 GB free
   uploadRowKeepDays: 7, // unattached purged upload rows are deleted after 7 days (I-START, §8.1.1)
   retentionWarnDays: 300, // B10 (1-year blanking) must be live before a ticket is 365 days closed (§11.1)
-  attachRetryBackoffS: 60 * 60, // a ticket whose file move failed is retried at most hourly
+  attachRetryBackoffS: 60 * 60, // a ticket whose file move failed waits an hour before the next try,
+  attachRetryBackoffMaxS: 5 * 60 * 60, // and 5 hours after repeated failures (e.g. PARENT_MISMATCH), so it logs ≤ 5/day
+  attachFailMemoryS: 6 * 60 * 60, // how long the failure count is kept (the cache maximum; outlives the 5 h wait)
+  attachStuckAfterMs: 60 * 60 * 1000, // claimed uploads still in staging this long are listed in the digest
 };
 
 /** Sender name on every email (§9). */
