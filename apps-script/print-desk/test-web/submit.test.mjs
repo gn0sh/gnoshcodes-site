@@ -103,9 +103,11 @@ test("RATE_LIMITED scope words: email vs day vs unknown", () => {
   assert.match(sub.submitErrorText({ code: "RATE_LIMITED", scope: "new-thing" }), /busy today/);
 });
 
+const LOC = { href: "https://gnoshcodes.com/desk-x/index.html" };
+
 test("success screen: number, link, copy button, emailed / not emailed, keep private (AC-9)", () => {
   const data = { ticket: 1009, url: "https://gnoshcodes.com/desk-x/ticket.html#1009.AbCdEfGhIjKlMnOpQrSt_-", emailed: true };
-  const root = sub.renderSuccess(data, "pat@example.com", fakeDoc);
+  const root = sub.renderSuccess(data, "pat@example.com", fakeDoc, LOC);
   const text = root.textContent;
   assert.match(text, /ticket #1009/);
   assert.match(text, /emailed this link to pat@example\.com/);
@@ -113,22 +115,47 @@ test("success screen: number, link, copy button, emailed / not emailed, keep pri
   assert.equal(root.findAll((n) => n.getAttribute("id") === "ticket-link")[0].value, data.url);
   assert.equal(root.findAll((n) => n.getAttribute("id") === "copy-link").length, 1);
   assert.equal(root.byTag("a")[0].getAttribute("href"), data.url);
-  const notEmailed = sub.renderSuccess({ ...data, emailed: false }, "pat@example.com", fakeDoc).textContent;
+  const notEmailed = sub.renderSuccess({ ...data, emailed: false }, "pat@example.com", fakeDoc, LOC).textContent;
   assert.match(notEmailed, /couldn't email you the link just now/);
 });
 
-test("success screen never links a non-https or odd URL", () => {
-  for (const url of ["http://gnoshcodes.com/t.html#1009.AbCdEfGhIjKlMnOpQrSt_-", "javascript:alert(1)//#1009.AbCdEfGhIjKlMnOpQrSt_-", "https://x.com/t.html"]) {
-    assert.equal(sub.safeTicketUrl(url), null, url);
-    assert.equal(sub.renderSuccess({ ticket: 1, url, emailed: true }, "e", fakeDoc).byTag("a").length, 0);
+test("success screen never links a URL that is not this page's own ticket.html", () => {
+  const f = "#1009.AbCdEfGhIjKlMnOpQrSt_-";
+  for (const url of [
+    `http://gnoshcodes.com/desk-x/ticket.html${f}`,
+    `https://evil.example/desk-x/ticket.html${f}`,
+    `https://gnoshcodes.com:8443/desk-x/ticket.html${f}`,
+    `https://gnoshcodes.com/desk-x/other.html${f}`,
+    `https://gnoshcodes.com/ticket.html${f}`,
+    `javascript:alert(1)//${f}`,
+    "https://gnoshcodes.com/desk-x/ticket.html",
+  ]) {
+    assert.equal(sub.safeTicketUrl(url, LOC), null, url);
+    assert.equal(sub.renderSuccess({ ticket: 1, url, emailed: true }, "e", fakeDoc, LOC).byTag("a").length, 0);
   }
+  assert.equal(sub.safeTicketUrl("https://gnoshcodes.com/desk-x/ticket.html" + f, LOC), "https://gnoshcodes.com/desk-x/ticket.html" + f);
+  const dev = { href: "http://localhost:8787/desk-x/index.html" };
+  assert.ok(sub.safeTicketUrl("http://localhost:8787/desk-x/ticket.html" + f, dev));
+  assert.equal(sub.safeTicketUrl("http://localhost:9999/desk-x/ticket.html" + f, dev), null);
+  assert.equal(sub.safeTicketUrl("https://gnoshcodes.com/desk-x/ticket.html" + f, undefined), null);
+});
+
+test("replayed success names 'the address on your request', not the newly typed email", () => {
+  const data = { ticket: 1009, url: "https://gnoshcodes.com/desk-x/ticket.html#1009.AbCdEfGhIjKlMnOpQrSt_-", emailed: true, replayed: true };
+  const t = sub.renderSuccess(data, "typo@example.com", fakeDoc, LOC).textContent;
+  assert.match(t, /emailed this link to the address on your request\./);
+  assert.doesNotMatch(t, /typo@example\.com/);
+  const m = new Map();
+  const st = { setItem: (k, v) => m.set(k, v), getItem: (k) => m.get(k) ?? null };
+  sub.saveDone(data, "typo@example.com", "s1", st);
+  assert.equal(sub.loadDone(st).replayed, true);
 });
 
 test("done record round-trips through session storage", () => {
   const m = new Map();
   const st = { setItem: (k, v) => m.set(k, v), getItem: (k) => m.get(k) ?? null };
   sub.saveDone({ ticket: 1009, url: "https://x/t#1", emailed: false }, "pat@example.com", "s1", st);
-  assert.deepEqual(sub.loadDone(st), { ticket: 1009, url: "https://x/t#1", emailed: false, email: "pat@example.com", session: "s1" });
+  assert.deepEqual(sub.loadDone(st), { ticket: 1009, url: "https://x/t#1", emailed: false, replayed: false, email: "pat@example.com", session: "s1" });
   m.set(sub.DONE_KEY, "{bad");
   assert.equal(sub.loadDone(st), null);
 });

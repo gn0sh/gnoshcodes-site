@@ -153,9 +153,9 @@ test("submit flow: upload then submit; the link from the stub renders on the suc
   });
   assert.equal(r.ok, true);
   assert.equal(r.data.ticket, 1009);
-  assert.ok(submit.safeTicketUrl(r.data.url), r.data.url);
+  assert.ok(submit.safeTicketUrl(r.data.url, new URL(r.data.url)), r.data.url);
   assert.match(r.data.url, /\/ticket\.html#1009\.[A-Za-z0-9_-]{22}$/);
-  const root = submit.renderSuccess(r.data, "pat@example.com", fakeDoc);
+  const root = submit.renderSuccess(r.data, "pat@example.com", fakeDoc, new URL(r.data.url));
   assert.equal(root.byTag("a")[0].getAttribute("href"), r.data.url);
 });
 

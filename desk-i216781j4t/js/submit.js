@@ -13,13 +13,15 @@ export function minFillWait(unlockedAt, now = Date.now()) {
   return Math.max(0, unlockedAt + MIN_FILL_MS - now);
 }
 
-// Is this a ticket link we are willing to show as a link? https only (plain http only for a localhost dev server),
-// with the §10 fragment.
-const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]"]);
-export function safeTicketUrl(url) {
+// Is this a ticket link we are willing to show as a link? Only this page's own origin and its ticket.html
+// (resolved against the current location), with the §10 fragment.
+export function safeTicketUrl(url, loc = globalThis.location) {
   try {
+    if (!loc || !loc.href) return null;
     const u = new URL(url);
-    if (u.protocol !== "https:" && !(u.protocol === "http:" && LOCAL.has(u.hostname))) return null;
+    const here = new URL(loc.href);
+    if (u.origin !== here.origin || u.origin === "null") return null;
+    if (u.pathname !== new URL("ticket.html", here).pathname) return null;
     if (!/^#\d{4,7}\.[A-Za-z0-9_-]{22}$/.test(u.hash)) return null;
     return u.href;
   } catch {
@@ -91,9 +93,9 @@ export async function sendRequest({ req, session, hp, files, callImpl = call, up
 }
 
 // Words for the success screen's email line.
-export function emailedText(emailed, email) {
+export function emailedText(emailed, email, replayed = false) {
   return emailed
-    ? `We've emailed this link to ${email}.`
+    ? `We've emailed this link to ${replayed ? "the address on your request" : email}.`
     : `We couldn't email you the link just now. It will follow, but copy the link now so you have it.`;
 }
 
@@ -116,11 +118,11 @@ function h(doc, tag, attrs, text) {
 }
 
 // The success screen body (detached). data: submit's data; email: what the person typed.
-export function renderSuccess(data, email, doc) {
+export function renderSuccess(data, email, doc, loc = globalThis.location) {
   const root = h(doc, "div", { class: "success" });
   root.append(h(doc, "h2", { id: "success-h", tabindex: "-1" }, `Request sent: ticket #${data.ticket}`));
   root.append(h(doc, "p", null, "Your private link to follow your print:"));
-  const url = safeTicketUrl(data.url);
+  const url = safeTicketUrl(data.url, loc);
   const linkRow = h(doc, "div", { class: "link-row" });
   const field = h(doc, "input", { id: "ticket-link", type: "text", readonly: "", "aria-label": "Your ticket link", spellcheck: "false" });
   field.value = String(data.url || "");
@@ -133,14 +135,14 @@ export function renderSuccess(data, email, doc) {
     p.append(h(doc, "a", { href: url, rel: "noopener noreferrer" }, "Open your ticket page"));
     root.append(p);
   }
-  root.append(h(doc, "p", { class: data.emailed ? "" : "warn" }, emailedText(!!data.emailed, email)));
+  root.append(h(doc, "p", { class: data.emailed ? "" : "warn" }, emailedText(!!data.emailed, email, !!data.replayed)));
   root.append(h(doc, "p", { class: "keep-private" }, "Keep this link private: anyone with it can see your ticket."));
   return root;
 }
 
 export function saveDone(data, email, session, storage) {
   try {
-    storage.setItem(DONE_KEY, JSON.stringify({ ticket: data.ticket, url: data.url, emailed: !!data.emailed, email, session }));
+    storage.setItem(DONE_KEY, JSON.stringify({ ticket: data.ticket, url: data.url, emailed: !!data.emailed, replayed: !!data.replayed, email, session }));
   } catch {
     /* fine: the success screen is already on the page */
   }
