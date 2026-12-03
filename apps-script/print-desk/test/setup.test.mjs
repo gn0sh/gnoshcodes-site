@@ -194,3 +194,16 @@ test('setup outside a bound Sheet explains what to do', () => {
   h.run('SpreadsheetApp.getActiveSpreadsheet = function () { return null; }');
   assert.throws(() => h.fn('setup')(), /Extensions > Apps Script/);
 });
+
+test('setup requires all scopes first: a partly granted consent stops it before any change (S2)', () => {
+  const ok = fresh();
+  assert.deepEqual(ok.script.state.requireAllScopesCalls, ['FULL']);
+
+  const h = createHarness();
+  h.script.state.missingScopes = true;
+  const tabsBefore = h.ss.getSheets().length;
+  assert.throws(() => h.fn('setup')(), /Authorization is required/);
+  assert.equal(h.ss.getSheets().length, tabsBefore, 'no tab created');
+  assert.equal(h.props.store.get('HMAC_SECRET'), undefined, 'no secret written');
+  assert.equal(h.script.state.triggers.length, 0, 'no trigger created');
+});

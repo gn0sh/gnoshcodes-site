@@ -5,6 +5,8 @@
  */
 
 function setup() {
+  // Granular consent lets the owner untick scopes; stop here, before any change, unless all six were granted.
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) {
     throw new Error('Run setup from the Apps Script project of the "Print Desk inbox" Sheet (Extensions > Apps Script).');
