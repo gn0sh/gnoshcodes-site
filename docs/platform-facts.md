@@ -1,0 +1,25 @@
+# Platform facts
+
+Facts about the platforms this site's features depend on, with how each was checked. Full table with design
+consequences: [`docs/architecture/print-desk.md` §2](architecture/print-desk.md#2-platform-facts).
+
+## Google Apps Script (Print Desk), checked 2026-12-03
+Verified in Google's docs:
+- Consumer accounts: 100 email recipients/day; 6 min per execution; 90 min/day trigger runtime; 30 simultaneous
+  executions per user; Script Properties 9 KB/value, 500 KB/store; URL Fetch 50 MB per call, 20,000 calls/day.
+  [Quotas](https://developers.google.com/apps-script/guides/services/quotas)
+- `doPost(e)` gets the body in `e.postData.contents`; no request-size limit is documented.
+  [Web Apps](https://developers.google.com/apps-script/guides/web)
+- ContentService output redirects to a one-time `script.googleusercontent.com` URL; clients must follow redirects.
+  [Content Service](https://developers.google.com/apps-script/guides/content)
+- Drive resumable uploads: chunks in multiples of 256 KB, `308` until complete, session URI valid one week.
+  [Drive uploads](https://developers.google.com/workspace/drive/api/guides/manage-uploads)
+
+Community-reported, to confirm at first deploy (task R1 in `docs/tasks/print-desk.md`):
+- `text/plain` POST from another origin works without preflight and the redirected JSON is readable.
+- The real `doPost` body cap; `UrlFetchApp` with `Content-Range` and a `308` reply; `getActiveSpreadsheet()` in a
+  bound web app under `spreadsheets.currentonly`.
+
+## Site
+- Repo `gn0sh/gnoshcodes-site` is public (checked with `gh api`, 2026-12-03); Pages serves the `gh-pages` branch,
+  whose tree mirrors `main` (including `docs/`). There is no sitemap; `robots.txt` allows everything.
