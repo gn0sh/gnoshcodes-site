@@ -79,10 +79,13 @@ function ensureSecrets_(changes) {
       changes.push((v ? 'replaced short ' : 'created ') + key);
     }
   });
-  if (!p.getProperty(PROP.NEXT_TICKET)) {
-    p.setProperty(PROP.NEXT_TICKET, String(FIRST_TICKET));
-    changes.push('NEXT_TICKET ' + FIRST_TICKET);
-  }
+  // The ticket counter is only ever written under the script lock (§10), even here.
+  withScriptLock_(function () {
+    if (!p.getProperty(PROP.NEXT_TICKET)) {
+      p.setProperty(PROP.NEXT_TICKET, String(FIRST_TICKET));
+      changes.push('NEXT_TICKET ' + FIRST_TICKET);
+    }
+  });
   if (!p.getProperty(PROP.OWNER_EMAIL)) {
     const email = Session.getEffectiveUser().getEmail();
     if (!email) throw new Error('setup could not read your email address (userinfo.email scope); approve the scopes and run it again.');

@@ -94,10 +94,64 @@ function makeTable_(name, sheet, cols) {
     return rec;
   }
 
+  function sameKey(cell, key) {
+    if (typeof key === 'number') return cell !== '' && cell !== null && Number(cell) === key;
+    return String(cell) === String(key);
+  }
+
+  /**
+   * Row identity (M1 review CR#1 / SEC#1): the current row of the record whose `keyHeader` cell is `keyValue`.
+   * Row numbers go stale whenever someone sorts, inserts or deletes rows in the Sheet (the owner, the Lead) while
+   * an execution is between its read and its write, so a row number is only a hint: it is used if its key still
+   * matches, else the column is searched again. 0 if the record is gone.
+   */
+  function locate(keyHeader, keyValue, rowHint) {
+    if (keyValue === '' || keyValue === null || keyValue === undefined) return 0;
+    const last = sheet.getLastRow();
+    const col = colOf(keyHeader);
+    if (rowHint >= 2 && rowHint <= last && sameKey(unescapeCell_(sheet.getRange(rowHint, col).getValue()), keyValue)) {
+      return rowHint;
+    }
+    if (last < 2) return 0;
+    const values = sheet.getRange(2, col, last - 1, 1).getValues();
+    for (let i = 0; i < values.length; i += 1) {
+      if (sameKey(unescapeCell_(values[i][0]), keyValue)) return i + 2;
+    }
+    return 0;
+  }
+
   return {
     name: name,
     sheet: sheet,
     cols: cols,
+    locate: locate,
+    /** The record keyed `keyValue` as it is now (re-found if it moved), or null if it's gone. */
+    readByKey: function (keyHeader, keyValue, rowHint) {
+      const row = locate(keyHeader, keyValue, rowHint);
+      return row ? toRecord(sheet.getRange(row, 1, 1, width).getValues()[0], row) : null;
+    },
+    /**
+     * The write to use after any read (M1 review CR#1): writes `values` ({header: value}) as single cells into the
+     * row whose `keyHeader` is `keyValue`, re-finding it if it moved. If it's gone, writes nothing and logs
+     * ROW_MOVED. Returns the row written, or 0.
+     */
+    setByKey: function (keyHeader, keyValue, rowHint, values) {
+      const row = locate(keyHeader, keyValue, rowHint);
+      if (!row) {
+        logEvent_({
+          level: 'warn',
+          action: 'sheet',
+          ticket: name === 'tickets' ? keyValue : '',
+          code: 'ROW_MOVED',
+          detail: name + ': record gone, not written: ' + Object.keys(values).join(','),
+        });
+        return 0;
+      }
+      Object.keys(values).forEach(function (h) {
+        sheet.getRange(row, colOf(h)).setValue(escapeCell_(values[h]));
+      });
+      return row;
+    },
     lastRow: function () {
       return sheet.getLastRow();
     },
@@ -134,7 +188,10 @@ function makeTable_(name, sheet, cols) {
       sheet.appendRow(row);
       return sheet.getLastRow();
     },
-    /** Writes one cell, so a concurrent human edit to another cell of the row is never overwritten (§14). */
+    /**
+     * Writes one cell by row number. Row numbers go stale (sorts, deletes): app code writes through setByKey;
+     * this stays for tests and setup only.
+     */
     setCell: function (rowNumber, header, value) {
       sheet.getRange(rowNumber, colOf(header)).setValue(escapeCell_(value));
     },

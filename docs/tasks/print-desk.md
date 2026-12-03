@@ -50,14 +50,14 @@ Review per milestone (code-reviewer; security-engineer on M1, M2 and the final d
 | ID | Task | Depends | Definition of done |
 |---|---|---|---|
 | D1 | **Publish allowlist + HTTPS**: the copy to `gh-pages` excludes `apps-script/` (and anything Node); confirm no sitemap is generated and `robots.txt` is unchanged; confirm Pages "Enforce HTTPS" is on (`gh api repos/gn0sh/gnoshcodes-site/pages` → `https_enforced`) | none (|| all) | Documented step or script; dry run lists what would publish, desk folder included, `apps-script/` not; `https_enforced` value recorded in `docs/platform-facts.md` (if false, the manager turns it on) |
-| D2 | **Release prep**: release + rollback plan (rollback = `DESK_OPEN=false` and/or Deploy > Archive; page removal from `gh-pages`); put the `/exec` URL Brian sends into `js/config.js`; decide uptime monitoring (add the `GET` health check to `gn0sh/gnosh-uptime` only if that repo is private, else skip and record why: a public config would name the desk) | R1 | Plan in the PR; manager asks Brian for the go-ahead (hard stop 1) |
+| D2 | **Release prep**: release + rollback plan (rollback = `DESK_OPEN=false` pauses, Deploy > Archive is the full stop, §7; page removal from `gh-pages`); put the `/exec` URL Brian sends into `js/config.js`; decide uptime monitoring (add the `GET` health check to `gn0sh/gnosh-uptime` only if that repo is private, else skip and record why: a public config would name the desk) | R1 | Plan in the PR; manager asks Brian for the go-ahead (hard stop 1) |
 
 ## Verification
 | ID | Owner | Task | Depends | Done when |
 |---|---|---|---|---|
 | Q1 | qa-engineer | Test plan mapping AC-1..AC-20 to tests and manual checks | spec (|| build) | Plan committed by the manager |
 | Q2 | qa-engineer | Verify against `dev/server.mjs` at a commit SHA | M3 + F7 | PASS, or bugs tagged with problem keys |
-| R1 | Brian (device check, batched with the deploy ask) | First real deploy per §12.2, then one request from his phone with a ~25 MB STL and a photo, a status change to `printing` in the Sheet, a desk reply typed in his phone's Sheets app (does it send?) and one from a computer, and 5 wrong PINs from a laptop | D2 plan, Q2 PASS | Confirms F8, F10, F13 (§2) and that `daily`'s storage check logs a value; any failure → fallback in §16 |
+| R1 | Brian (device check, batched with the deploy ask) | First real deploy per §12.2, then one request from his phone with a ~25 MB STL and a photo, a status change to `printing` in the Sheet, a desk reply typed in his phone's Sheets app (does it send?) and one from a computer, and 5 wrong PINs from a laptop | D2 plan, Q2 PASS | Confirms F8, F10, F13, F14 (§2: `setup()` creates the Drive folders without `HTTP 403`) and that `daily`'s storage check logs a value; any failure → fallback in §16 |
 | T1 | technical-writer | Owner guide check (README) for plain language; no BMaC post (private desk, not a public release) | B9 | Approved text |
 
 ## Suggested execution order

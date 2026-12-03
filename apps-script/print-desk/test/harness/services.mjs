@@ -5,11 +5,20 @@ const PROPERTY_VALUE_MAX = 9 * 1024; // F3: 9 KB per value
 const CACHE_VALUE_MAX = 100 * 1024;
 const CACHE_TTL_MAX = 21600;
 
-export function createProperties(initial = {}) {
+/**
+ * Keys whose read-modify-write must happen under the script lock (§7, §10; M1 security #6). Writes to them while
+ * the lock mock isn't held are recorded in state.unlockedWrites, so tests can prove the lock discipline.
+ */
+export const LOCKED_PROPERTY = /^(GATE_FAILS|GATE_LOCKED_UNTIL|GATE_LOCK_MAILED_AT|DAY_COUNTERS|NEXT_TICKET)$/;
+
+export function createProperties(initial = {}, { lockState = null } = {}) {
   const store = new Map(Object.entries(initial).map(([k, v]) => [k, String(v)]));
-  const state = { failAll: false, writes: 0 };
+  const state = { failAll: false, writes: 0, unlockedWrites: [], checkLock: true };
   const guard = () => {
     if (state.failAll) throw new Error('harness: PropertiesService unavailable');
+  };
+  const noteWrite = (key) => {
+    if (state.checkLock && lockState && !lockState.held && LOCKED_PROPERTY.test(String(key))) state.unlockedWrites.push(String(key));
   };
   const api = {
     getProperty(key) {
@@ -20,6 +29,7 @@ export function createProperties(initial = {}) {
       guard();
       const s = String(value);
       if (Buffer.byteLength(s) > PROPERTY_VALUE_MAX) throw new Error('Argument too large: value');
+      noteWrite(key);
       store.set(String(key), s);
       state.writes += 1;
       return api;
@@ -40,6 +50,7 @@ export function createProperties(initial = {}) {
     },
     deleteProperty(key) {
       guard();
+      if (store.has(key)) noteWrite(key);
       store.delete(key);
       state.writes += 1;
       return api;

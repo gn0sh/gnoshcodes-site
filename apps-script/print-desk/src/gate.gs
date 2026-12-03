@@ -76,13 +76,15 @@ function normalizePin_(pin) {
 }
 
 /**
- * The usable PIN, or null when the desk is closed: PIN unset, shorter than 6, weak, or DESK_OPEN=false (§7 step 2).
+ * The usable PIN, or null when the desk is closed: PIN unset, shorter than 6, weak, or DESK_OPEN set to anything but
+ * blank or `true` (§7 step 2).
  * The PIN is never logged or returned.
  */
 function deskPin_() {
   const p = scriptProps_();
   const open = p.getProperty(PROP.DESK_OPEN);
-  if (open !== null && String(open).trim().toLowerCase() === 'false') return null;
+  // Fail closed (M1 review CR#3): only unset, blank or `true` leave the desk open; a typo like `flase` or `no` closes it.
+  if (open !== null && ['', 'true'].indexOf(String(open).trim().toLowerCase()) < 0) return null;
   const raw = p.getProperty(PROP.PIN);
   if (raw === null) return null;
   const pin = normalizePin_(raw);

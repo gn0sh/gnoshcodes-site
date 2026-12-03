@@ -1,6 +1,8 @@
 # Print Desk backend (Google Apps Script)
 
 Design: `docs/architecture/print-desk.md` (API contract in §6). Brian's setup and PIN steps land here in task B9.
+B9 must include the F14 check (architecture §2): if `setup()` stops with `Drive create folder failed: HTTP 403`, the
+Drive API isn't enabled for the script; enable it (Services + > Drive API) after a security check of the scopes.
 
 ## For developers
 Node 20 or newer; no install step (no runtime or dev dependencies yet).
