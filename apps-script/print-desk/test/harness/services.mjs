@@ -13,7 +13,8 @@ export const LOCKED_PROPERTY = /^(GATE_FAILS|GATE_LOCKED_UNTIL|GATE_LOCK_MAILED_
 
 export function createProperties(initial = {}, { lockState = null } = {}) {
   const store = new Map(Object.entries(initial).map(([k, v]) => [k, String(v)]));
-  const state = { failAll: false, writes: 0, unlockedWrites: [], checkLock: true };
+  // failSetKeys: a RegExp; setProperty on a matching key throws (a full property store, F3).
+  const state = { failAll: false, failSetKeys: null, writes: 0, unlockedWrites: [], checkLock: true };
   const guard = () => {
     if (state.failAll) throw new Error('harness: PropertiesService unavailable');
   };
@@ -28,6 +29,7 @@ export function createProperties(initial = {}, { lockState = null } = {}) {
     setProperty(key, value) {
       guard();
       const s = String(value);
+      if (state.failSetKeys && state.failSetKeys.test(String(key))) throw new Error('harness: property store full');
       if (Buffer.byteLength(s) > PROPERTY_VALUE_MAX) throw new Error('Argument too large: value');
       noteWrite(key);
       store.set(String(key), s);
@@ -129,11 +131,13 @@ export function createCache({ clock }) {
 }
 
 export function createLock() {
-  const state = { forceBusy: false, held: false, acquisitions: 0, failures: 0, maxWaitMs: [] };
+  // busyQueue: per-attempt plan, consumed one entry per tryLock (true = busy), then forceBusy applies.
+  const state = { forceBusy: false, busyQueue: [], held: false, acquisitions: 0, failures: 0, maxWaitMs: [] };
   const lock = {
     tryLock(ms) {
       state.maxWaitMs.push(ms);
-      if (state.forceBusy) {
+      const planned = state.busyQueue.length ? state.busyQueue.shift() : null;
+      if (planned === true || (planned === null && state.forceBusy)) {
         state.failures += 1;
         return false;
       }

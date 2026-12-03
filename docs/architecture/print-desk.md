@@ -418,7 +418,7 @@ fake it. The page also keeps a client-side timer only for UX.
    `308` → `bytes_received` = end of Drive's `Range: bytes=0-<last>` header + 1 (no `Range` = 0), never the client's
    numbers. `200/201` → read the file id, `GET files/<id>?fields=size` (this call does carry the token), require
    `size == size_declared`, mark `complete`, delete the URI property. Anything else → `failed`, delete the URI
-   property, `UPLOAD_FAILED`. Finally (always, in a `finally`), under the lock: the refunds R2 and R5 (§8.1.1), then
+   property, `UPLOAD_FAILED`. Finally (always, in a `finally`), under the lock (taken only when one is due): the refunds R2 and R5 (§8.1.1); then, lock or no lock,
    delete `inflight:<uploadId>`. An upload that passed `upload.start` may finish after the day cap is reached only
    while the day's reserved total stays ≤ cap + 40 MiB, **shared by all sessions**; past that its next chunk gets
    `RATE_LIMITED{scope:"day"}` and the upload fails. (This replaces the earlier claim "overshoot ≤ one session's
@@ -601,7 +601,7 @@ The `outbox.to` column is filled at send time from the verified cell, never trus
 | `ready` | same for `ready` | requester | "Ticket #n is ready." + signed `ready_note` (omitted if unsigned or over cap) + link |
 | `reply` | tick finds a signed `desk` message with blank `sys_emailed_at` (§11.2) | requester | "New message on ticket #n:" + the signed desk body (≤ 2,000 chars) + link |
 | `new_link` | tick finds `send_new_link` ticked | requester | "Here is a new link to ticket #n. Your old link no longer works." + link |
-| `owner_digest` | tick, at most once an hour (`LAST_DIGEST_AT`), when there is something to report, if `OWNER_DIGEST≠off` | owner | new tickets (number, kind, title, folder link), requester reply excerpts (300 chars), held desk rows and owner text (each once per version of its text, `DIGEST_SEEN`), drafts picked up since the last digest, `EMAIL_SIG` failures, `PARENT_MISMATCH` skips (§8.1.1 P1), lock count since the last digest; the Sheet URL. No link keys. Requester text is quoted and labelled "from the requester" |
+| `owner_digest` | tick, at most once an hour (`LAST_DIGEST_AT`), when there is something to report, if `OWNER_DIGEST≠off` | owner | new tickets (number, kind, title, folder link), requester reply excerpts (300 chars), held desk rows and owner text (each once per version of its text, `DIGEST_SEEN`), drafts picked up since the last digest, `EMAIL_SIG` failures, uploads stuck in staging over an hour (incl. P1 `PARENT_MISMATCH`, once per set) and purge `PARENT_MISMATCH` skips (§8.1.1), lock count since the last digest; the Sheet URL. No link keys. Requester text is quoted and labelled "from the requester" |
 | `lockout` | gate locks and no `lockout` email in the last 24 h (§7) | owner | lock time, how to unlock and change the PIN |
 | `sharing` | `daily` finds a permission on the root folder besides the owner (§11) | owner | which folder, how to make it private again |
 | `storage_low` | `daily` sets `UPLOADS_PAUSED` (§11), once per pause | owner | uploads paused, how to free space, when they resume |
@@ -666,7 +666,9 @@ is unguessable without `LINK_SECRET` even if they weren't).
    `reply`, set `sys_emailed_at` when sent. A held row is sent on the first tick after Brian signs it. Rows with an
    unknown ticket → `log warn`.
 4. Retry pending file moves (§8.1 step 3): create the ticket folder if submit couldn't; a `sys_folder_id` read from
-   the Sheet passes P1 first (§8.1.1). A ticket whose move fails waits an hour.
+   the Sheet passes P1 first (§8.1.1; `attachUploads_` trusts the folder id it is given). A ticket whose move fails
+   waits an hour, then 5 h while it keeps failing (e.g. a `PARENT_MISMATCH` row that stays `complete`), so the log
+   gets at most ~5 entries a day; the digest lists claimed uploads still in staging after an hour, once per set.
 5. Owner digest (at most hourly, §9): tickets with blank `sys_owner_notified_at`, requester messages with blank
    `sys_emailed_at`, held rows, drafts, `EMAIL_SIG` failures, lock count.
 6. Send pending `outbox` rows (budgets in §9).

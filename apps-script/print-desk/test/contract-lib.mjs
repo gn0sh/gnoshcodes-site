@@ -267,7 +267,7 @@ function openModelUpload(h, vars, { name = 'clip.stl', size = 5000000, bytes } =
 
 export function setDayCounters(h, values) {
   const day = h.run('todayLocal_()');
-  h.props.api.setProperty('DAY_COUNTERS', JSON.stringify({ day, tickets: 0, uploadBytes: 0, replies: 0, ownerMails: 0, ...values }));
+  h.props.api.setProperty('DAY_COUNTERS', JSON.stringify({ day, tickets: 0, uploadBytes: 0, uploadStarts: 0, replies: 0, ownerMails: 0, ...values }));
 }
 
 /** Builds a ticket in a given state: real submit + reply, then Sheet edits standing in for tick and Brian. */
@@ -385,6 +385,8 @@ export const GIVENS = {
     for (let i = 0; i < 8; i += 1) startUpload(h, vars.session, { role: 'photo', name: `p${i}.jpg`, size: 1000 });
   },
   'day-uploads-full': (h) => setDayCounters(h, { uploadBytes: 100 * 1048576 }),
+  // §8.1.1 R1: today's reserved bytes are at cap + slack (100 + 40 MiB), so no further chunk may be PUT.
+  'day-uploads-reserved-full': (h) => setDayCounters(h, { uploadBytes: 140 * 1048576 }),
   'mail-quota-low': (h) => {
     h.mail.state.quota = 5;
   },

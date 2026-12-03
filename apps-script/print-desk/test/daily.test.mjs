@@ -309,6 +309,15 @@ test('P1 in tick: a sys_folder_id edited to a folder outside the desk root gets 
   assert.ok(logCodes(h).includes('PARENT_MISMATCH'));
   h.clock.advanceMinutes(61);
   tick(h);
-  const digest = h.mail.state.sent.filter((m) => m.subject === 'Print desk digest').at(-1);
-  assert.ok(digest.body.includes("Ticket #1009: a Drive id in the Sheet points outside the desk's folders"));
+  const digestsNow = () => h.mail.state.sent.filter((m) => m.subject === 'Print desk digest');
+  assert.ok(digestsNow().at(-1).body.includes("Ticket #1009: 1 file has not moved into its folder"));
+  // Still stuck for a day: listed once, and the move (with its PARENT_MISMATCH log) is retried at most every 5 h.
+  for (let i = 0; i < 24 * 12; i += 1) {
+    h.clock.advanceMinutes(5);
+    tick(h);
+  }
+  assert.equal(digestsNow().filter((m) => m.body.includes('not moved into its folder')).length, 1, 'listed once');
+  const mismatchLogs = h.rows('log').filter((l) => l.code === 'PARENT_MISMATCH').length;
+  assert.ok(mismatchLogs <= 6, `logged ${mismatchLogs} times in ~25 h`);
+  assert.equal(h.rows('uploads')[0].status, 'complete');
 });

@@ -44,7 +44,7 @@ function binaryStl(triangles, header = 'solid but actually binary') {
   return b;
 }
 
-test('DoD: a 25 MB model arrives in 7 chunks; Drive holds the exact bytes; counted on arrival', () => {
+test('DoD: a 25 MB model arrives in 7 chunks; Drive holds the exact bytes; each chunk reserved before its PUT', () => {
   const { h, session } = ready();
   const bytes = asciiStl(MODEL_MAX);
   const id = startUpload(h, session, { role: 'model', name: 'Big Clip.STL', size: MODEL_MAX });
@@ -55,7 +55,7 @@ test('DoD: a 25 MB model arrives in 7 chunks; Drive holds the exact bytes; count
     const res = sendChunk(h, session, id, offset, bytes.subarray(offset, offset + CHUNK));
     assert.equal(res.ok, true, JSON.stringify(res));
     answers.push(res.data);
-    assert.equal(dayBytes(h), Math.min(offset + CHUNK, MODEL_MAX), 'bytes counted as they arrive');
+    assert.equal(dayBytes(h), Math.min(offset + CHUNK, MODEL_MAX), 'bytes reserved chunk by chunk');
   }
   assert.equal(answers.length, 7);
   assert.deepEqual(answers[0], { received: CHUNK, complete: false });
@@ -244,7 +244,7 @@ test('a bad session URI is never fetched (property tampered) and Drive handing b
   assert.ok(![...h.props.store.values()].some((v) => v.includes('evil.example.com/?')));
 });
 
-test('Drive errors mid-upload (5xx, expired session 404, network) -> UPLOAD_FAILED, URI dropped, nothing counted', () => {
+test('Drive errors mid-upload (5xx, expired session 404, network) -> UPLOAD_FAILED, URI dropped, reserved bytes stay counted (R2)', () => {
   for (const fail of [{ status: 503 }, { status: 404 }, { throws: 'Address unavailable' }]) {
     const { h, session } = ready();
     const id = startUpload(h, session, { size: 1000 });
@@ -252,7 +252,7 @@ test('Drive errors mid-upload (5xx, expired session 404, network) -> UPLOAD_FAIL
     assert.equal(sendChunk(h, session, id, 0, asciiStl(1000)).error.code, 'UPLOAD_FAILED');
     assert.equal(row(h, id).status, 'failed');
     assert.equal(uriProp(h, id), null);
-    assert.equal(dayBytes(h), 0);
+    assert.equal(dayBytes(h), 1000, 'reserved before the PUT; Drive may hold them, so no refund (§8.1.1 R2)');
     assert.equal(h.cache.cache.get(`inflight:${id}`), null);
   }
 });
@@ -292,7 +292,8 @@ test('day cap (AC-8): checked on start, counted on arrival; an abandoned start n
   const over = start(h, session, { role: 'model', name: 'a.stl', size: 5000001 });
   assert.equal(over.error.code, 'RATE_LIMITED');
   assert.equal(over.error.scope, 'day');
-  // An upload that passed upload.start may finish even if the cap fills meanwhile (overshoot ≤ one session).
+  // An upload that passed upload.start may finish after the cap fills, while today's reserved total stays
+  // ≤ cap + 40 MiB shared by all sessions (§8.1.1 I-STORE; the 12-session probe is in storage.test.mjs).
   setDayCounters(h, { uploadBytes: 100 * 1048576 });
   const bytes = asciiStl(5000000);
   assert.equal(sendChunk(h, session, fits, 0, bytes.subarray(0, CHUNK)).ok, true);

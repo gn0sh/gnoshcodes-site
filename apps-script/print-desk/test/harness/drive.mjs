@@ -2,7 +2,8 @@
 // Covers what §8/§11 use: resumable upload sessions (308 until done, 256 KiB chunk rule, one-week expiry),
 // metadata create (folders), get, patch (rename, parents, trash), delete, permissions, and a small list query.
 // Any other host fails loudly: tests never reach the network.
-// Injectable failures: drive.failNext({ method, urlIncludes, status, body, throws, times }).
+// Injectable failures: drive.failNext({ method, urlIncludes, status, body, throws, times, before }); `before()` runs
+// when the failure is taken (e.g. to move the clock while the request is in flight).
 import { FakeBlob, toBuffer, toSigned } from './utilities.mjs';
 
 const CHUNK_UNIT = 256 * 1024;
@@ -207,6 +208,7 @@ export function createDrive({ clock, token, ownerEmail = 'owner@example.com' }) 
       requests.push({ method, url, at: clock.now(), bytes: payload.length, authorization: 'authorization' in headers });
       const fail = takeFailure(method, url);
       if (fail) {
+        if (fail.before) fail.before();
         if (fail.throws) throw new Error(fail.throws);
         return { status: fail.status, headers: fail.headers ?? {}, body: JSON.stringify(fail.body) };
       }

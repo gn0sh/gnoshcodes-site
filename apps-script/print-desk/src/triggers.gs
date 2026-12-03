@@ -220,7 +220,8 @@ function tickMessages_(deadline) {
 /**
  * §11 step 4 (§8.1 step 3): uploads claimed by a ticket but still in `_staging` (status `complete`). If the ticket's
  * folder was never made (Drive failed at submit), it is made now; a folder id read from the Sheet must pass P1 first
- * (§8.1.1). A ticket whose move fails, or whose folder fails P1, waits an hour.
+ * (§8.1.1), because attachUploads_ trusts the folder id it is given. A ticket whose move fails, or whose folder
+ * fails P1, waits an hour, then 5 h while it keeps failing; the digest lists it (stuck uploads).
  */
 function tickAttachRetries_(deadline) {
   const u = openTable_('uploads');
@@ -258,7 +259,16 @@ function tickAttachRetries_(deadline) {
     } catch (err) {
       logEvent_({ level: 'error', action: 'attach', ticket: n, code: 'FOLDER_FAILED', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
     }
-    if (!ok) cache.put('attach:' + n, '1', LIMITS.attachRetryBackoffS);
+    // Backoff: an hour after the first failure, then 5 h while it keeps failing (a PARENT_MISMATCH row stays
+    // `complete` until someone fixes the Sheet; the digest lists such tickets instead of the log filling up).
+    const failsKey = 'attachfails:' + n;
+    if (ok) {
+      cache.remove(failsKey);
+      return;
+    }
+    const fails = (Number(cache.get(failsKey)) || 0) + 1;
+    cache.put(failsKey, String(fails), LIMITS.attachFailMemoryS);
+    cache.put('attach:' + n, '1', fails > 1 ? LIMITS.attachRetryBackoffMaxS : LIMITS.attachRetryBackoffS);
   });
 }
 

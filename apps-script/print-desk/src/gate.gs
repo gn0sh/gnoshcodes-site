@@ -202,7 +202,7 @@ function padBase64_(s) {
  */
 function dayCounters_() {
   const today = todayLocal_();
-  const fresh = { day: today, tickets: 0, uploadBytes: 0, replies: 0, ownerMails: 0 };
+  const fresh = { day: today, tickets: 0, uploadBytes: 0, uploadStarts: 0, replies: 0, ownerMails: 0 };
   let c = null;
   try {
     c = JSON.parse(getProp_(PROP.DAY_COUNTERS) || 'null');
@@ -217,10 +217,14 @@ function dayCounters_() {
   return c;
 }
 
-/** Adds `by` to one of today's counters; the caller holds the script lock. Returns the new value. */
+/**
+ * Adds `by` (default 1; negative for a refund, §8.1.1 R2) to one of today's counters, never below 0. The caller
+ * holds the script lock. A failed write throws (callers rely on that: no Drive PUT without a durable reservation).
+ * Returns the new value.
+ */
 function bumpDayCounter_(field, by) {
   const c = dayCounters_();
-  c[field] = (Number(c[field]) || 0) + (by === undefined ? 1 : by);
+  c[field] = Math.max(0, (Number(c[field]) || 0) + (by === undefined ? 1 : by));
   setProp_(PROP.DAY_COUNTERS, JSON.stringify(c));
   return c[field];
 }
