@@ -10,14 +10,14 @@ export const FRAGMENT_RE = /^(\d{4,7})\.([A-Za-z0-9_-]{22})$/;
 export const DESK_BODY_MAX = 2000; // §6 S1 item 6: the server never sends more; this is a backstop
 
 export const STATUS_LABELS = {
-  new: "New",
-  reviewing: "Reviewing",
-  queued: "Queued",
-  printing: "Printing",
+  new: "Received",
+  reviewing: "Brian is looking",
+  queued: "In line to print",
+  printing: "Printing now",
   ready: "Ready",
   done: "Done",
-  waiting: "Waiting",
-  cancelled: "Cancelled",
+  waiting: "Waiting on you",
+  cancelled: "Closed",
 };
 
 export const NOT_FOUND_TEXT = "We couldn't find that ticket. Check the link.";
@@ -98,8 +98,8 @@ export function renderStepper(model, doc) {
   if (model.side) {
     const text =
       model.side === "waiting"
-        ? "On hold: the desk is waiting on something. Check the messages below."
-        : "This request was cancelled.";
+        ? "Waiting on you. Check the messages below."
+        : "This request is closed.";
     wrap.append(h(doc, "p", { class: "side-state side-" + model.side }, text));
   }
   return wrap;

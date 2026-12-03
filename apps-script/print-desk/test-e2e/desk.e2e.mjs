@@ -145,8 +145,8 @@ for (const m of MATRIX) {
       assert.equal((await postJson(base, '/__dev/edit', { tab: 'tickets', row: ticketRow, col: 'status', value: 'printing' })).status, 200);
       await post(base, '/__dev/tick');
       await tp.click('#refresh');
-      await tp.waitForFunction(() => /Status: Printing/.test(document.querySelector('#status-h')?.textContent || ''));
-      assert.match(await tp.locator('.stepper [aria-current=step]').textContent(), /Printing/);
+      await tp.waitForFunction(() => /Status: Printing now/.test(document.querySelector('#status-h')?.textContent || ''));
+      assert.match(await tp.locator('.stepper [aria-current=step]').textContent(), /Printing now/);
       await axeScan(tp, 'ticket printing', m.name);
 
       // ---- a wrong ticket link ----
