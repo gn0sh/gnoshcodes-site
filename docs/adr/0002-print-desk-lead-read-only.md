@@ -55,8 +55,8 @@ doesn't work reliably buys little and carries the whole exfiltration risk.
 - Status changes, replies, `ready_note` and `filament_cost` all wait for Brian. Status emails may lag until he acts
   on the Lead's page. Accepted: the desk serves tens of tickets a month.
 - `draft` and `note` authors stay valid in the code (Brian may use them); in v1 the Lead writes neither.
-- Ticket numbers start at **#1101** (Brian, 2026-12-03): `FIRST_TICKET`/`NEXT_TICKET` seed 1101 (task B5.1). The
-  test vector in architecture §10 keeps `1009` as a fixed input; it is not a live ticket.
+- Ticket numbers start at **#1101** (the Lead, 2026-12-03): `FIRST_TICKET`/`NEXT_TICKET` seed 1101 (task B5.1). The
+  test vector in architecture §10 uses `1101` as a fixed input.
 
 ### Residual risks (accepted)
 - **Prompt injection into the Lead's other tools.** Reading requester text still exposes the Lead, which holds other
