@@ -32,6 +32,13 @@ test("normalizeRequest cleans per §6.3: NFC, control chars except \\n, trim, qu
   assert.equal(r.quantity, 3);
 });
 
+test("Unicode format characters (\\p{Cf}) are stripped: zero-width and bidi controls", () => {
+  const r = v.normalizeRequest(Object.assign(good(), { title: "a\u200Bb\u202Ec\u2066d\uFEFF", name: "\u200DPat" }));
+  assert.equal(r.title, "abcd");
+  assert.equal(r.name, "Pat");
+  assert.equal(check({ title: "\u200B\u200B" }).fields.title, "required");
+});
+
 test("required fields: kind, title, name, email", () => {
   const r = check({ kind: "", title: "  ", name: "", email: "" });
   assert.equal(r.fields.kind, "required");
@@ -116,6 +123,16 @@ test("email: pattern, length, no CR/LF", () => {
   assert.equal(check({ email: "pat@example" }).fields.email, "invalid");
   assert.equal(check({ email: "pat @example.com" }).fields.email, "invalid");
   assert.equal(check({ email: "pat@example.com\nbcc@x.com" }).fields.email, "invalid");
+  // §6.3 after S1: ASCII local part and domain, TLD of 2+ letters
+  assert.equal(check({ email: "pat.o'neil@example.com" }).fields.email, "invalid");
+  assert.equal(check({ email: "påt@example.com" }).fields.email, "invalid");
+  assert.equal(check({ email: "pat@exämple.com" }).fields.email, "invalid");
+  assert.equal(check({ email: "pat@example.c" }).fields.email, "invalid");
+  assert.equal(check({ email: "pat@example.123" }).fields.email, "invalid");
+  assert.equal(check({ email: "\"pat\"@example.com" }).fields.email, "invalid");
+  for (const ok of ["pat@example.com", "Pat.Smith+print@mail.example.co.uk", "p_a-t%1@ex-ample.org"]) {
+    assert.equal(check({ email: ok }).fields.email, undefined, ok);
+  }
   const long = "a".repeat(243) + "@example.com";
   assert.equal(long.length, 255);
   assert.equal(check({ email: long }).fields.email, "too_long");

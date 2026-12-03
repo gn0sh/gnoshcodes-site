@@ -45,15 +45,17 @@ export const LIMITS = {
 
 export const REASONS = ["required", "too_long", "invalid", "out_of_range"];
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 // Control characters other than \n (C0, DEL, C1).
 const CONTROL_RE = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/g;
+// Unicode format characters (zero-width, bidi controls, ...), stripped per §6.3 (security review S1).
+const FORMAT_RE = /\p{Cf}/gu;
 
-// §6.3: NFC-normalized, control characters except \n removed, trimmed.
+// §6.3: NFC-normalized, control characters except \n and format characters (\p{Cf}) removed, trimmed.
 export function clean(value) {
   if (value === null || value === undefined) return "";
-  return String(value).normalize("NFC").replace(CONTROL_RE, "").trim();
+  return String(value).normalize("NFC").replace(CONTROL_RE, "").replace(FORMAT_RE, "").trim();
 }
 
 export function isHttpsUrl(s) {

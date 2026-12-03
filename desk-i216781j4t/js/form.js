@@ -58,7 +58,10 @@ export function formErrorText(error) {
     case "BOT_CHECK":
       return "Please check your request and try again in a moment.";
     case "RATE_LIMITED":
-      return "The desk is busy today. Please try again tomorrow.";
+      // scope "email": one ticket per email address per day. Any other or unknown scope reads as "day" (§6).
+      return error.scope === "email"
+        ? "There's already a request from this email today. Please try again tomorrow, or reply on your ticket page."
+        : "The desk is busy today. Please try again tomorrow.";
     case "UPLOAD_INCOMPLETE":
       return "One of your files didn't finish uploading. Please add it again.";
     case "INTERNAL":

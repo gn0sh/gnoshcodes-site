@@ -97,9 +97,22 @@ test("links only when https, with noopener noreferrer nofollow", () => {
   }
 });
 
-test("desk messages are cut at 5,000 characters on the page", () => {
+test("desk messages are cut at 2,000 characters on the page (backstop; §6 S1 item 6)", () => {
   const r = render({ messages: [{ id: "l", author: "desk", body: "y".repeat(6000), at: "x" }] });
-  assert.equal(r.byClass("msg-body")[0].textContent.length, 5001);
+  assert.equal(r.byClass("msg-body")[0].textContent.length, 2001);
+});
+
+test("null readyNote and filamentCost: banner without a note, no filament row", () => {
+  const r = render({ status: "ready", readyNote: null, filamentCost: null });
+  assert.equal(r.byClass("ready-banner").length, 1);
+  assert.equal(r.byClass("ready-note").length, 0);
+  assert.equal(r.findAll((n) => n.hasAttribute("data-filament-row")).length, 0);
+});
+
+test("TICKET_CLOSED is still handled (no longer produced in v1)", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { DESK_DIR } = await import("./fixtures/desk.mjs");
+  assert.match(await readFile(DESK_DIR + "/js/ticket.js", "utf8"), /code === "TICKET_CLOSED"/);
 });
 
 test("reply errors per §6.2", () => {

@@ -6,9 +6,10 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { DESK_DIR, DESK_NAME, REPO_ROOT } from "./fixtures/desk.mjs";
 
+// Exactly the §13 CSP (security review S1): no localhost origins, Trusted Types required.
 const CSP =
-  "default-src 'self'; connect-src https://script.google.com https://script.googleusercontent.com " +
-  "http://localhost:8787 http://127.0.0.1:8787; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'";
+  "default-src 'self'; connect-src https://script.google.com https://script.googleusercontent.com; " +
+  "img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'";
 
 async function walk(dir, skip = () => false) {
   const out = [];
@@ -32,6 +33,20 @@ test("both pages carry noindex, no-referrer and the §13 CSP", async () => {
     assert.ok(html.includes(`<meta http-equiv="Content-Security-Policy" content="${CSP}">`), p);
     assert.ok(html.indexOf("Content-Security-Policy") < html.indexOf("<script"), p + ": CSP before any script");
   }
+});
+
+test("frame-buster: config.js is the first script on both pages; desk.css hides the page until it runs", async () => {
+  for (const p of pages) {
+    const html = await readFile(path.join(DESK_DIR, p), "utf8");
+    const first = /<script\b[^>]*\ssrc="([^"]+)"/.exec(html);
+    assert.equal(first[1], "js/config.js", p);
+  }
+  const css = await readFile(path.join(DESK_DIR, "desk.css"), "utf8");
+  assert.match(css, /(^|\n)html\{display:none\}/);
+  assert.match(css, /html\.unframed\{display:block\}/);
+  const cfg = await readFile(path.join(DESK_DIR, "js/config.js"), "utf8");
+  assert.match(cfg, /window\.top === window\.self/);
+  assert.match(cfg, /classList\.add\("unframed"\)/);
 });
 
 test("no inline scripts, inline styles or event-handler attributes (CSP would block them anyway)", async () => {
