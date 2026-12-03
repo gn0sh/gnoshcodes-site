@@ -17,3 +17,6 @@ Reviewer: code-reviewer (opus/high), 2026-12-03. Preflight reproduced: 287 tests
 | 9 | nit | setup | — | `@` format only on existing grid rows | Add to R1 checks |
 
 Checked and sound: router/INTERNAL logging; gate order, constant-time compare, lockout window and email limits, weak-PIN rules, session keys, lock release in `finally`; submit replay, counter, email/day, `sys_email_sig`, template without requester text; links HMAC order vs §10 vector, uniform not-found; ticket view caps and hidden rows; reply dedupe; sheet escaping, `@` format, checkbox validation, log allowlist; V8 compatibility; frontend sinks, `?api=`, dev-only CSP, frame-buster; publish allowlist. Harness can't show true interleaving, so 1 and 2 are invisible to tests.
+
+## Delta re-review at 705ebdb: APPROVE
+Closed: 1 (setByKey/readByKey/locate, integrity tests prove it), 2 (claim under lock), 3, 6, 7, 8. Open: 4 accepted as unverified fact F14 (R1 + README fallback); 5 wording (arch still says closing "ends" sessions; it pauses them). New nit: outbox delivery is at-least-once after a crash between send and mark; fix wording in arch §14 and mail.gs or accept.
