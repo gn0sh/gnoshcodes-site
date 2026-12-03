@@ -21,11 +21,12 @@ Desk folder: `<desk folder>/` (the unlisted slug is the only thing keeping it pr
    scripts/publish-pages.sh --out /tmp/site-publish          # empty or new dir; never pushes
    git fetch origin gh-pages
    git worktree add --detach /tmp/gh-pages-wt origin/gh-pages
-   cd /tmp/gh-pages-wt && git rm -rq . && cp -a /tmp/site-publish/. . && git add -A && git status --short
+   cd /tmp/gh-pages-wt && cp -a /tmp/site-publish/<desk folder> . && git add -A && git status --short
    git commit -m "Publish desk" && git push origin HEAD:gh-pages
    ```
-   Read the `git status --short` list before committing: only the new `<desk folder>/` files (and any other
-   intended change). Nothing under `apps-script/`, `docs/`, `scripts/`.
+   This release adds only the desk folder; it doesn't replace the rest of gh-pages (a full `git rm -rq .` publish
+   would also delete gh-pages' README.md and docs/quick-invoice-page-research.md, which is not this release's job).
+   Read the `git status --short` list before committing: only new `<desk folder>/` files. Nothing under `apps-script/`, `docs/`, `scripts/`.
 5. **Post-publish check** (section 2), then **R1**: Brian's phone test (~25 MB STL plus a photo, a status change to
    `printing` in the Sheet, a reply typed in his phone's Sheets app and one from a computer, 5 wrong PINs from a laptop).
    Any failure: fallback in architecture §16, or stop (section 4).

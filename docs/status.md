@@ -49,4 +49,4 @@
 | 2026-12-03 | technical-writer | sonnet/medium | T1 README | done |
 | 2026-12-03 | devops-engineer | sonnet/medium | D2 release prep | done; https_enforced unverified (proxy) |
 | 2026-12-03 | code-reviewer | sonnet/medium | final delta + re-check | request changes (1 must-fix) → approve |
-| 2026-12-03 | security-engineer | opus/high | pre-release delta | running |
+| 2026-12-03 | security-engineer | opus/high | pre-release delta | clear; 1 info (publish deletions, fixed in doc) |
