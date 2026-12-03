@@ -180,7 +180,7 @@ const FIELD_TEXT = {
   kind: { required: "Choose what kind of request this is.", invalid: "Choose one of the kinds listed." },
   title: { required: "Give your request a short title.", too_long: "Keep the title to 120 characters or fewer." },
   modelLink: {
-    required: "A new print needs a link to the model (or, once file upload is on, a model file).",
+    required: "A new print needs a link to the model or a model file.",
     too_long: "Keep the link to 500 characters or fewer.",
     invalid: "Use a full link that starts with https://",
   },
