@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHarness, TEST_PIN, OWNER_EMAIL } from './harness/load.mjs';
-import { makeTicket, unlock, uploadFile, startUpload, asciiStl, sidOf, seedUpload, BASE_REQUEST } from './contract-lib.mjs';
+import { makeTicket, unlock, uploadFile, startUpload, asciiStl, sidOf, seedUpload, setDayCounters, BASE_REQUEST } from './contract-lib.mjs';
 
 const DAY = 24 * 60 * 60 * 1000;
 const GB = 1024 ** 3;
@@ -133,6 +133,23 @@ test('P2: staging deletes come from Drive\'s listing; a Sheet drive_file_id poin
   assert.equal(h.rows('uploads')[row - 2].status, 'purged');
 });
 
+test('M3 review N6: driveListChildren_ follows nextPageToken, and the staging sweep sees every page', () => {
+  const h = fresh();
+  const staging = h.props.api.getProperty('STAGING_FOLDER_ID');
+  const seeded = [];
+  for (let i = 0; i < 5; i += 1) seeded.push(h.drive.seedFile({ name: `stray-${i}.stl`, mimeType: 'model/stl', parents: [staging] }, 'solid x'));
+  h.drive.listing.pageMax = 2;
+  const listed = JSON.parse(h.run(`JSON.stringify(driveListChildren_(${JSON.stringify(staging)}))`));
+  assert.deepEqual(listed.map((f) => f.id).sort(), seeded.slice().sort(), 'all 5 files over 3 pages, none twice');
+  const lists = h.drive.requests.filter((r) => r.method === 'GET' && decodeURIComponent(r.url.replace(/\+/g, ' ')).includes('in parents'));
+  assert.equal(lists.length, 3);
+  assert.ok(decodeURIComponent(lists[1].url).includes('pageToken=page-2'));
+
+  h.clock.advanceDays(1);
+  daily(h);
+  for (const id of seeded) assert.equal(h.drive.view(id), null, `${id} on a later page is swept too`);
+});
+
 test('P2: a staging file younger than 24 h, or claimed by a ticket with its move pending, stays', () => {
   const h = fresh();
   const session = unlock(h);
@@ -185,7 +202,7 @@ test('attached and ticket-claimed upload rows are never deleted by the 7-day rul
   daily(h);
   daily(h);
   assert.equal(h.rows('uploads').length, 2);
-  assert.ok(h.rows('uploads').every((u) => u.status === 'purged' && u.ticket === 1009));
+  assert.ok(h.rows('uploads').every((u) => u.status === 'purged' && u.ticket === 1101));
 });
 
 // ---------------------------------------------------------------------------------------------- trims
@@ -222,6 +239,27 @@ test('sharing check: owner only is quiet; any other permission logs SHARING and 
   assert.equal(mail.length, 1);
   assert.equal(mail[0].to, OWNER_EMAIL);
   assert.ok(!JSON.stringify(h.rows('log')).includes('anyone@'));
+});
+
+test('M3 review N4: while a sharing alert waits (owner-mail budget spent), nights add no second one', () => {
+  const h = fresh();
+  const root = h.props.api.getProperty('ROOT_FOLDER_ID');
+  h.drive.files.get(root).permissions.push({ id: 'anyone', type: 'anyone', role: 'reader' });
+  setDayCounters(h, { ownerMails: 15 });
+  daily(h);
+  daily(h);
+  const rows = () => h.rows('outbox').filter((o) => o.kind === 'sharing');
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0].status, 'pending');
+  assert.equal(logCodes(h).filter((c) => c === 'SHARING').length, 2, 'still logged each run');
+  h.clock.advanceDays(1);
+  daily(h);
+  assert.equal(rows().length, 1, 'the waiting alert is sent, not a new one');
+  assert.equal(rows()[0].status, 'sent');
+  assert.equal(h.mail.state.sent.filter((m) => m.subject === 'Print desk: the files folder is shared').length, 1);
+  h.clock.advanceDays(1);
+  daily(h);
+  assert.equal(rows().length, 2, 'still shared the next night: a new alert once the last one went out');
 });
 
 // ---------------------------------------------------------------------------------------------- storage
@@ -310,7 +348,7 @@ test('P1 in tick: a sys_folder_id edited to a folder outside the desk root gets 
   h.clock.advanceMinutes(61);
   tick(h);
   const digestsNow = () => h.mail.state.sent.filter((m) => m.subject === 'Print desk digest');
-  assert.ok(digestsNow().at(-1).body.includes("Ticket #1009: 1 file has not moved into its folder"));
+  assert.ok(digestsNow().at(-1).body.includes("Ticket #1101: 1 file has not moved into its folder"));
   // Still stuck for a day: listed once, and the move (with its PARENT_MISMATCH log) is retried at most every 5 h.
   for (let i = 0; i < 24 * 12; i += 1) {
     h.clock.advanceMinutes(5);

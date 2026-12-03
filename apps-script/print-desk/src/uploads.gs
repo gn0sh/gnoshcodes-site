@@ -3,7 +3,8 @@
  * - upload.start: session, role, extension, size; then in one lock hold, before any fetch: per-session caps
  *   (CacheService `sess:<sid>`), the storage pause, fewer than URI_LIVE_MAX live URIs, the day byte cap (checked,
  *   not counted: declared sizes never burn it) and the day start count (counted, never given back). Then a Drive
- *   resumable session in `_staging`; its URI lives only in Script Properties `UPLOAD_URI_<uploadId>`.
+ *   resumable session in `_staging`; its URI lives only in Script Properties `UPLOAD_URI_<uploadId>`. If Drive
+ *   gives no URI, the session gets its declared bytes back (refundFailedStart_); both start counts stay spent.
  * - upload.chunk: per-upload mutex (`inflight:<uploadId>`, BUSY), offset must equal bytes_received, magic bytes
  *   at offset 0 before anything reaches Drive, the chunk's bytes reserved against cap + slack under the lock
  *   before the PUT (R1), PUT without Authorization, bytes_received only from Drive's 308 Range header, size check
@@ -73,8 +74,15 @@ function actionUploadStart_(req) {
 
   const stagingId = getProp_(PROP.STAGING_FOLDER_ID);
   if (!stagingId) throw new Error('STAGING_FOLDER_ID missing: run setup');
-  const started = driveStartResumable_(fileName, type.mime, size, stagingId);
+  let started;
+  try {
+    started = driveStartResumable_(fileName, type.mime, size, stagingId);
+  } catch (err) {
+    refundFailedStart_(session.sid, size);
+    throw err;
+  }
   if (!started.uri) {
+    refundFailedStart_(session.sid, size);
     logEvent_({ level: 'error', action: 'upload.start', code: 'UPLOAD_FAILED', detail: 'start HTTP ' + started.status });
     throw deskError_('UPLOAD_FAILED');
   }
@@ -312,6 +320,21 @@ function unkeptChunkBytes_(accepted) {
   if (!accepted.reserved || accepted.code !== 308 || accepted.got < 0) return 0;
   const kept = Math.min(accepted.reserved.len, Math.max(0, accepted.got - accepted.offset));
   return accepted.reserved.len - kept;
+}
+
+/**
+ * Drive refused to open the session (M2 security delta): the declared bytes go back to the session, under the
+ * lock, so an honest restart isn't blocked by a start that never got a URI. The day's uploadStarts and the
+ * session's start count stay spent (I-START). Lock busy: skipped, like R5; the soft counter expires with the cache.
+ */
+function refundFailedStart_(sid, size) {
+  try {
+    withScriptLock_(function () {
+      refundSessionBytes_(sid, size);
+    });
+  } catch (err) {
+    // BUSY or a cache error: the refund is best effort; never mask the UPLOAD_FAILED the caller is about to send.
+  }
 }
 
 /** R5 (§8.1.1): gives a failed upload's declared bytes back to its session's soft counter (starts stay). */

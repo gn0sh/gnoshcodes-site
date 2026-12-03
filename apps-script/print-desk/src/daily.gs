@@ -276,7 +276,8 @@ function dailySharingCheck_() {
   });
   if (!others.length) return;
   logEvent_({ level: 'error', action: 'daily', code: 'SHARING', detail: others.length + ' extra permission(s)' });
-  trySendOutboxRow_(queueMail_('sharing', '', ''));
+  // One alert at a time: while one waits (e.g. the owner-mail budget is spent), don't queue another each night.
+  trySendOutboxRow_(waitingOutboxId_('sharing') || queueMail_('sharing', '', ''));
 }
 
 // ---------------------------------------------------------------------------------------------- 5. storage

@@ -240,7 +240,9 @@ export function createContentService() {
 const VALID_MINUTES = new Set([1, 5, 10, 15, 30]);
 
 export function createScriptApp({ token = 'test-oauth-token' } = {}) {
-  const state = { triggers: [], nextId: 1, tokenCalls: 0 };
+  // requireAllScopes: every call's AuthMode is recorded; missingScopes = true makes it throw, as Apps Script does
+  // when the owner left a scope unticked on the granular consent screen.
+  const state = { triggers: [], nextId: 1, tokenCalls: 0, requireAllScopesCalls: [], missingScopes: false };
   const makeTrigger = (handler, spec, eventType = 'CLOCK', source = 'CLOCK') => {
     const id = `trigger-${state.nextId++}`;
     const t = {
@@ -293,6 +295,12 @@ export function createScriptApp({ token = 'test-oauth-token' } = {}) {
   const service = {
     EventType: Object.freeze({ CLOCK: 'CLOCK', ON_OPEN: 'ON_OPEN', ON_EDIT: 'ON_EDIT' }),
     TriggerSource: Object.freeze({ CLOCK: 'CLOCK', SPREADSHEETS: 'SPREADSHEETS' }),
+    AuthMode: Object.freeze({ NONE: 'NONE', CUSTOM_FUNCTION: 'CUSTOM_FUNCTION', LIMITED: 'LIMITED', FULL: 'FULL' }),
+    requireAllScopes: (mode) => {
+      state.requireAllScopesCalls.push(mode);
+      if (mode !== 'FULL') throw new Error('harness: requireAllScopes expects ScriptApp.AuthMode.FULL');
+      if (state.missingScopes) throw new Error('Authorization is required to perform that action.');
+    },
     getOAuthToken: () => {
       state.tokenCalls += 1;
       return token;

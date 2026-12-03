@@ -78,7 +78,7 @@ const UPLOAD_STARTS_PER_DAY_MAX = 200;
  */
 const URI_LIVE_MAX = 100;
 
-const FIRST_TICKET = 1009;
+const FIRST_TICKET = 1101;
 
 /** Script Property names (§5.1). PRINT_DESK_PIN is set by Brian only; code never writes it. */
 const PROP = {

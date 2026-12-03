@@ -82,7 +82,7 @@ const UPLOAD_STARTS_PER_DAY_MAX = 200;
  */
 const URI_LIVE_MAX = 100;
 
-const FIRST_TICKET = 1009;
+const FIRST_TICKET = 1101;
 
 /** Script Property names (§5.1). PRINT_DESK_PIN is set by Brian only; code never writes it. */
 const PROP = {
@@ -578,7 +578,8 @@ function dailySharingCheck_() {
   });
   if (!others.length) return;
   logEvent_({ level: 'error', action: 'daily', code: 'SHARING', detail: others.length + ' extra permission(s)' });
-  trySendOutboxRow_(queueMail_('sharing', '', ''));
+  // One alert at a time: while one waits (e.g. the owner-mail budget is spent), don't queue another each night.
+  trySendOutboxRow_(waitingOutboxId_('sharing') || queueMail_('sharing', '', ''));
 }
 
 // ---------------------------------------------------------------------------------------------- 5. storage
@@ -701,7 +702,7 @@ function collectDigest_() {
     known[n] = true;
     if (String(t.sys_owner_notified_at) === '') {
       if (d.newTickets.length < max) {
-        d.newTickets.push({ n: n, row: t._row, kind: String(t.kind), title: cleanText_(t.title), folder: String(t.folder_url) });
+        d.newTickets.push({ n: n, row: t._row, kind: String(t.kind), title: cleanText_(t.title), folder: driveFolderLink_(t.sys_folder_id) });
       } else {
         d.moreTickets += 1;
       }
@@ -791,6 +792,16 @@ function addHeld_(d, seenBefore, key, content, item) {
   if (seenBefore[key] !== fp) d.held.push(item);
 }
 
+/**
+ * The folder link for the digest, built from sys_folder_id (never the editable folder_url cell, M3 security #5).
+ * '' unless the id is a plain Drive id, so a pasted URL or text can't put anything else into the owner's email.
+ */
+function driveFolderLink_(id) {
+  const s = String(id == null ? '' : id).trim();
+  if (!/^[A-Za-z0-9_-]{10,200}$/.test(s)) return '';
+  return 'https://drive.google.com/drive/folders/' + s;
+}
+
 function excerpt_(text) {
   const s = cleanText_(text).replace(/\s+/g, ' ');
   return s.length > LIMITS.digestExcerptChars ? s.slice(0, LIMITS.digestExcerptChars) + '...' : s;
@@ -861,9 +872,13 @@ function digestBody_(d) {
   return lines.join('\n');
 }
 
-/** After the digest is sent: mark what it reported, remember held text, start the next hour. */
+/**
+ * After the digest is sent: start the next hour first, so a failure below can't resend it every tick (M3 review
+ * S3); then mark what it reported and remember held text. Anything left unmarked goes in the next hour's digest.
+ */
 function markDigestSent_(d) {
   const now = new Date();
+  setProp_(PROP.LAST_DIGEST_AT, now.getTime());
   const tickets = requireTable_('tickets');
   d.newTickets.forEach(function (t) {
     tickets.setByKey('ticket', t.n, t.row, { sys_owner_notified_at: now });
@@ -879,7 +894,6 @@ function markDigestSent_(d) {
     scriptProps_().deleteProperty(PROP.DIGEST_SEEN);
     logEvent_({ level: 'warn', action: 'digest', code: 'DIGEST_SEEN_FULL' });
   }
-  setProp_(PROP.LAST_DIGEST_AT, now.getTime());
 }
 
 // ---- src/drive.gs ----
@@ -1614,6 +1628,17 @@ function queueMail_(kind, ticket, ref) {
   return id;
 }
 
+/** The id of an outbox row of this kind still waiting to go out (`pending` or `sending`), or ''. */
+function waitingOutboxId_(kind) {
+  const t = requireTable_('outbox');
+  const rows = t.readRecords();
+  for (let i = 0; i < rows.length; i += 1) {
+    const s = String(rows[i].status);
+    if (String(rows[i].kind) === kind && (s === 'pending' || s === 'sending')) return String(rows[i].id);
+  }
+  return '';
+}
+
 /** Tries to send one outbox row now (by id). True if it was sent (now or before). Never throws. */
 function trySendOutboxRow_(id) {
   try {
@@ -1911,6 +1936,8 @@ function renderOwnerMail_(kind, rec) {
  */
 
 function setup() {
+  // Granular consent lets the owner untick scopes; stop here, before any change, unless all six were granted.
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) {
     throw new Error('Run setup from the Apps Script project of the "Print Desk inbox" Sheet (Extensions > Apps Script).');
@@ -2603,7 +2630,7 @@ function addressKey_(email) {
   return local + '@' + domain;
 }
 
-/** `#1009 <title, first 40 chars, [\/:*?"<>|] removed>` (§5.4). */
+/** `#1101 <title, first 40 chars, [\/:*?"<>|] removed>` (§5.4). */
 function ticketFolderName_(n, title) {
   const clean = String(title)
     .replace(/[\\\/:*?"<>|]/g, '')
@@ -3062,7 +3089,7 @@ function runSteps_(job, steps, deadline) {
     }
   }
   if (Date.now() >= deadline) {
-    logEvent_({ level: 'warn', action: job, code: 'JOB_BUDGET', detail: 'stopped during ' + steps[steps.length - 1][0] });
+    logEvent_({ level: 'warn', action: job, code: 'JOB_BUDGET', detail: 'budget ran out by the end of the run; a step may have left work for the next run' });
     return false;
   }
   return true;
@@ -3388,7 +3415,8 @@ function signOwnerText_(row, col, numCols) {
  * - upload.start: session, role, extension, size; then in one lock hold, before any fetch: per-session caps
  *   (CacheService `sess:<sid>`), the storage pause, fewer than URI_LIVE_MAX live URIs, the day byte cap (checked,
  *   not counted: declared sizes never burn it) and the day start count (counted, never given back). Then a Drive
- *   resumable session in `_staging`; its URI lives only in Script Properties `UPLOAD_URI_<uploadId>`.
+ *   resumable session in `_staging`; its URI lives only in Script Properties `UPLOAD_URI_<uploadId>`. If Drive
+ *   gives no URI, the session gets its declared bytes back (refundFailedStart_); both start counts stay spent.
  * - upload.chunk: per-upload mutex (`inflight:<uploadId>`, BUSY), offset must equal bytes_received, magic bytes
  *   at offset 0 before anything reaches Drive, the chunk's bytes reserved against cap + slack under the lock
  *   before the PUT (R1), PUT without Authorization, bytes_received only from Drive's 308 Range header, size check
@@ -3458,8 +3486,15 @@ function actionUploadStart_(req) {
 
   const stagingId = getProp_(PROP.STAGING_FOLDER_ID);
   if (!stagingId) throw new Error('STAGING_FOLDER_ID missing: run setup');
-  const started = driveStartResumable_(fileName, type.mime, size, stagingId);
+  let started;
+  try {
+    started = driveStartResumable_(fileName, type.mime, size, stagingId);
+  } catch (err) {
+    refundFailedStart_(session.sid, size);
+    throw err;
+  }
   if (!started.uri) {
+    refundFailedStart_(session.sid, size);
     logEvent_({ level: 'error', action: 'upload.start', code: 'UPLOAD_FAILED', detail: 'start HTTP ' + started.status });
     throw deskError_('UPLOAD_FAILED');
   }
@@ -3697,6 +3732,21 @@ function unkeptChunkBytes_(accepted) {
   if (!accepted.reserved || accepted.code !== 308 || accepted.got < 0) return 0;
   const kept = Math.min(accepted.reserved.len, Math.max(0, accepted.got - accepted.offset));
   return accepted.reserved.len - kept;
+}
+
+/**
+ * Drive refused to open the session (M2 security delta): the declared bytes go back to the session, under the
+ * lock, so an honest restart isn't blocked by a start that never got a URI. The day's uploadStarts and the
+ * session's start count stay spent (I-START). Lock busy: skipped, like R5; the soft counter expires with the cache.
+ */
+function refundFailedStart_(sid, size) {
+  try {
+    withScriptLock_(function () {
+      refundSessionBytes_(sid, size);
+    });
+  } catch (err) {
+    // BUSY or a cache error: the refund is best effort; never mask the UPLOAD_FAILED the caller is about to send.
+  }
 }
 
 /** R5 (§8.1.1): gives a failed upload's declared bytes back to its session's soft counter (starts stay). */

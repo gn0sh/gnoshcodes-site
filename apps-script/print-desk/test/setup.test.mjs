@@ -80,7 +80,7 @@ test('setup creates secrets and counters once and never touches the PIN', () => 
   assert.match(p.HMAC_SECRET, /^[0-9a-f]{64}$/);
   assert.match(p.LINK_SECRET, /^[0-9a-f]{64}$/);
   assert.notEqual(p.HMAC_SECRET, p.LINK_SECRET);
-  assert.equal(p.NEXT_TICKET, '1009');
+  assert.equal(p.NEXT_TICKET, '1101');
   assert.equal(p.OWNER_EMAIL, OWNER_EMAIL);
   assert.ok(!('PRINT_DESK_PIN' in p), 'setup never writes the PIN');
 
@@ -151,11 +151,11 @@ test('existing tabs: moved columns and data are kept, missing headers appended a
   const h = createHarness();
   const s = h.ss.insertSheet('messages');
   s.appendRow(['body', 'ticket', 'author']);
-  s.appendRow(['hello', 1009, 'desk']);
+  s.appendRow(['hello', 1101, 'desk']);
   h.fn('setup')();
   const row1 = s.getRange(1, 1, 1, s.getLastColumn()).getValues()[0];
   assert.deepEqual(row1, ['body', 'ticket', 'author', 'created_at', 'sys_msg_id', 'sys_emailed_at', 'sys_approved_sig']);
-  assert.deepEqual(s.getRange(2, 1, 1, 3).getValues()[0], ['hello', 1009, 'desk']);
+  assert.deepEqual(s.getRange(2, 1, 1, 3).getValues()[0], ['hello', 1101, 'desk']);
 });
 
 test('unlockGate clears the lockout; rotateLinkSecret changes only LINK_SECRET', () => {
@@ -193,4 +193,17 @@ test('setup outside a bound Sheet explains what to do', () => {
   const h = createHarness();
   h.run('SpreadsheetApp.getActiveSpreadsheet = function () { return null; }');
   assert.throws(() => h.fn('setup')(), /Extensions > Apps Script/);
+});
+
+test('setup requires all scopes first: a partly granted consent stops it before any change (S2)', () => {
+  const ok = fresh();
+  assert.deepEqual(ok.script.state.requireAllScopesCalls, ['FULL']);
+
+  const h = createHarness();
+  h.script.state.missingScopes = true;
+  const tabsBefore = h.ss.getSheets().length;
+  assert.throws(() => h.fn('setup')(), /Authorization is required/);
+  assert.equal(h.ss.getSheets().length, tabsBefore, 'no tab created');
+  assert.equal(h.props.store.get('HMAC_SECRET'), undefined, 'no secret written');
+  assert.equal(h.script.state.triggers.length, 0, 'no trigger created');
 });

@@ -48,7 +48,8 @@ himself in a server-side store.
    only the script editor sees), every email carries the link, and a new nonce revokes a link. Rotating
    `LINK_SECRET` revokes every link at once (emergency).
 7. **Ticket counter under `LockService`**: next number = max(`NEXT_TICKET` property, highest number in the Sheet + 1),
-   seeded at 1009, so rows added by hand can't collide. This Sheet is the only ticket counter.
+   seeded at 1101 (clear of the Lead's artifact desk, which still uses 1009 and up), so rows added by hand can't
+   collide. This Sheet is the only ticket counter from 1101 on.
 8. **The Lead drafts; Brian signs what requesters see** (security review S1, finding 1, high). The Lead reads
    untrusted requester text, so its output must not reach a requester on its own. The Lead writes only `status` and
    `messages` rows with author `draft` or `note`. Text shown or emailed to a requester (`desk` rows, `ready_note`,

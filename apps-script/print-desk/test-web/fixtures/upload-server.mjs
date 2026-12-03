@@ -23,7 +23,7 @@ export class FakeUploadServer {
     this.startError = null;
     this.errors = [];
     this.tickets = new Map(); // session → submit data
-    this.nextTicket = 1009;
+    this.nextTicket = 1101;
     this.submitErrors = []; // queue of errors to return from submit before succeeding
     this.call = this.call.bind(this);
   }

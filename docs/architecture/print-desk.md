@@ -94,7 +94,11 @@ The path is not a secret (the repo is public); the PIN and link keys are the con
 | `PRINT_DESK_PIN` | **Brian only** | the PIN, ≥ 6 characters and not weak (§7), else gate closed; 8+ characters or a short phrase recommended. Never logged, never returned |
 | `HMAC_SECRET` | `setup()` | 64 hex chars (SHA-256 of two `getUuid()` + time) |
 | `LINK_SECRET` | `setup()` | 64 hex chars, same method; `rotateLinkSecret()` replaces it (kills every link) |
+<<<<<<< HEAD
 | `NEXT_TICKET` | `setup()` seeds `1101` (Brian, 2026-12-03) | next number |
+=======
+| `NEXT_TICKET` | `setup()` seeds `1101` | next number |
+>>>>>>> pd-backend-fixes
 | `OWNER_EMAIL` | `setup()` from `Session.getEffectiveUser()` | digest and lockout recipient |
 | `ROOT_FOLDER_ID`, `STAGING_FOLDER_ID` | `setup()` | Drive folder ids |
 | `GATE_FAILS` | runtime | JSON array of epoch-ms of wrong PINs in the last 15 min |
@@ -278,7 +282,7 @@ req  { "v":1, "action":"submit", "session":"…", "hp":"",
                    "colors":["white"]|["any"], "colorNote":"", "quantity":2, "size":"as designed",
                    "needBy":"2026-12-20"|"", "notes":"", "name":"Pat", "email":"pat@example.com" },
        "uploads":["<uploadId>", …] }
-data { "ticket":1009, "url":"https://gnoshcodes.com/desk-<slug>/ticket.html#1009.<key>",
+data { "ticket":1101, "url":"https://gnoshcodes.com/desk-<slug>/ticket.html#1101.<key>",
        "emailed":true|false, "replayed":false }
 errors SESSION_INVALID · SESSION_EXPIRED · BOT_CHECK · VALIDATION{fields} · UPLOAD_INCOMPLETE{uploadIds} ·
        RATE_LIMITED{scope:"day"|"email"} · BUSY
@@ -289,8 +293,8 @@ instead of sent (quota or a MailApp error); the success screen then says so.
 
 **`ticket.get`**
 ```
-req  { "v":1, "action":"ticket.get", "ticket":1009, "key":"<22 chars base64url>" }
-data { "ticket":1009, "title":"…", "kind":"new print", "status":"printing",
+req  { "v":1, "action":"ticket.get", "ticket":1101, "key":"<22 chars base64url>" }
+data { "ticket":1101, "title":"…", "kind":"new print", "status":"printing",
        "statusChangedAt":"…Z", "createdAt":"…Z", "needBy":"2026-12-20"|null, "quantity":2,
        "colors":["white"], "colorNote":"", "size":"…", "modelLink":"https://…"|null, "notes":"…",
        "name":"Pat", "emailMasked":"p***@example.com",
@@ -308,7 +312,7 @@ status values are returned as `"reviewing"`. `canReply` is true whenever the tic
 
 **`ticket.reply`**
 ```
-req  { "v":1, "action":"ticket.reply", "ticket":1009, "key":"…", "body":"≤2000 chars", "clientMsgId":"<uuid>", "hp":"" }
+req  { "v":1, "action":"ticket.reply", "ticket":1101, "key":"…", "body":"≤2000 chars", "clientMsgId":"<uuid>", "hp":"" }
 data { "message":{ "id":"<clientMsgId>", "author":"requester", "body":"…", "at":"…Z" } }
 errors TICKET_NOT_FOUND · BOT_CHECK · VALIDATION · TICKET_CLOSED (not produced in v1) ·
        RATE_LIMITED{scope:"ticket"|"day"} · BUSY
@@ -487,7 +491,10 @@ retries, mutex expiries or lock contention, and whatever anyone types into the S
 subtracts that upload's `size_declared` from `sess:<sid>.bytes` (never below 0). `starts` is never given back.
 Lock busy → skipped and logged (an honest restart may then see `RATE_LIMITED{scope:"session"}`; rare). Safe because
 the session counters are soft (§7): I-STORE and I-START don't depend on them, and restarts stay bounded by 8 starts
-per session and by I-START per day. `daily`'s stale purge doesn't refund (the 2 h cache entry is gone by then).
+per session and by I-START per day. `daily`'s stale purge doesn't refund (the 2 h cache entry is gone by then). The
+same refund applies when `upload.start` gets no session URI from Drive (`UPLOAD_FAILED` or a thrown fetch, M2
+delta): its declared size goes back to `sess:<sid>.bytes` under the lock before the error is returned (busy →
+skipped); the session's `starts` and the day's `uploadStarts` stay spent.
 
 **P1 parent checks (M2 #4, `print-desk-sheet/trust-boundary`).** A Drive write whose target id was read from a
 Sheet cell (Brian or the Lead can edit any cell) first does `GET files/<id>?fields=id,mimeType,trashed,parents`:
@@ -626,8 +633,13 @@ error. Each row is sent at most once (`status` is set to `sent` immediately afte
    `+tag` dropped, and for `gmail.com`/`googlemail.com` the dots dropped and the domain folded to `gmail.com`; used
    for this check only, the row keeps the address as typed. Rows created more than 36 h ago are skipped first.
 4. `n = max(NEXT_TICKET, max(tickets.ticket) + 1)`; set `NEXT_TICKET = n + 1`. **This Sheet is the only ticket
+<<<<<<< HEAD
    counter** (decided 2026-12-03): numbering starts at #1101 (Brian, 2026-12-03; task B5.1), nothing else issues
    numbers, and a request that arrives elsewhere gets a row here.
+=======
+   counter** for its range (decided 2026-12-03): numbering starts at #1101 because the Lead's artifact desk still
+   issues #1009 and up; nothing else issues numbers from #1101, and a request that arrives elsewhere gets a row here.
+>>>>>>> pd-backend-fixes
 5. `nonce` = 32 hex random; append the row (status `new`, `sys_status_notified = new`,
    `sys_email_sig = sig(["email", n, lower(email)])`).
 6. Release the lock. Then create the Drive folder, move files, write `folder_url`/`sys_folder_id`/`files`, queue and
@@ -636,8 +648,13 @@ error. Each row is sent at most once (`status` is set to `sent` immediately afte
 **Link key** = base64url without padding of the first 16 bytes of
 `Utilities.computeHmacSha256Signature(value = "<n>:<nonce>", key = LINK_SECRET)` (Apps Script order: value first,
 key second; both UTF-8 strings, the 64-hex secret used as text, not decoded), 22 characters, 128 bits. ADR 0001 §6
+<<<<<<< HEAD
 uses the same arguments. **Test vector** (B5 pins it; `1009` is only a fixed input, not a live ticket): `LINK_SECRET = "0123456789abcdef"` repeated 4 times, value
 `"1009:00112233445566778899aabbccddeeff"` → key `rW9VywiW3c54rn9k9Pv7tQ`. The session signature (§7) uses the same
+=======
+uses the same arguments. **Test vector** (B5 pins it): `LINK_SECRET = "0123456789abcdef"` repeated 4 times, value
+`"1101:00112233445566778899aabbccddeeff"` → key `_wP3ABVmThDnXL__9KbcVQ`. The session signature (§7) uses the same
+>>>>>>> pd-backend-fixes
 call order (`payload`, `key`).
 URL = `TICKET_PAGE_URL + "#" + n + "." + key`. Check, before any other check of `ticket.get` / `ticket.reply`:
 fragment must match `^(\d{4,7})\.([A-Za-z0-9_-]{22})$`; load the row; `sys_link_nonce` must be exactly 32 hex chars
@@ -891,8 +908,13 @@ disposition and the task that owns each fix are in [`docs/tasks/print-desk.md`](
 | Global lockout used as harassment | low | Brian unlocks, changes the PIN, or sets `DESK_OPEN=false`. Recorded option, not built: put the deployment id in the link fragment Brian hands out (`…/#d=<id>`) instead of `js/config.js`, so the `/exec` URL isn't in the public repo; costs a longer link and a re-share on every new deployment |
 
 ## 17. Decisions (were open questions; decided 2026-12-03)
+<<<<<<< HEAD
 1. **This Sheet is the only ticket counter**, starting at #1101 (§10; Brian, 2026-12-03, replacing #1009). The
    earlier desk issues no more numbers; a request that arrives elsewhere gets a row here.
+=======
+1. **This Sheet is the only ticket counter** from #1101 on (§10; first number moved from #1009 on 2026-12-03 because
+   the Lead's artifact desk still issues #1009 and up). A request that arrives elsewhere gets a row here.
+>>>>>>> pd-backend-fixes
 2. **Ticket rows and messages are kept 1 year after close, then blanked** (§11.1); dated task B10.
 3. **Staging uploads are hard-deleted; closed tickets' folders are trashed 60 days after close** (§11.1), with the
    storage check and upload cap as the condition for using trash.

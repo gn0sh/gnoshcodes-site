@@ -18,16 +18,17 @@ yet. Fix: in the Apps Script editor's left bar, click **Services +**, pick **Dri
 2. Click the title "Untitled spreadsheet" and rename it **Print Desk inbox**.
 3. Click **Extensions > Apps Script**. A new tab opens with a file called `Code.gs`.
 4. In `Code.gs`, select all the sample text and delete it.
-5. Open [`dist/Code.gs`](dist/Code.gs) from this folder on GitHub, click **Copy raw file**, and paste it into the
-   empty `Code.gs`.
+5. Open [`dist/Code.gs`](dist/Code.gs) from this folder on GitHub, click the copy icon at the top right of the code
+   (**Copy raw file**), and paste it into the empty `Code.gs`.
 6. Click the gear (**Project Settings**) on the left and tick **Show "appsscript.json" manifest file in editor**.
 7. Click the code icon (**Editor**) on the left, open `appsscript.json`, select all, and paste the contents of
    [`appsscript.json`](appsscript.json) from this folder over it.
 8. Press **Ctrl+S** (Cmd+S on a Mac) to save.
 9. In the bar above the code, pick **setup** from the function list and click **Run**.
-10. Google asks for permission. Click **Review permissions**, pick your account, then **Advanced > Go to (project
-    name)**. Check that it asks for **exactly these six things and nothing else** (Google's wording may differ a
-    little):
+10. Google asks for permission. Click **Review permissions** and pick your account. If it says "Google hasn't
+    verified this app", click **Advanced**, then **Go to Untitled project (unsafe)** (the name may differ: it is your
+    script's project name). Check that it asks for **exactly these six things and nothing else** (Google's wording
+    may differ a little):
     - "View and manage spreadsheets that this application has been installed in" (this Sheet only, not "all your
       Google Sheets spreadsheets");
     - "See, edit, create, and delete only the specific Google Drive files you use with this app" (not "all your
@@ -37,27 +38,30 @@ yet. Fix: in the Apps Script editor's left bar, click **Services +**, pick **Dri
     - "Allow this application to run when you are not present";
     - "See your primary Google Account email address".
 
-    If it lists anything else, click **Cancel** and tell the team. Otherwise click **Allow**.
+    If it lists anything else, click **Cancel** and tell the team. If you see checkboxes next to the items, tick
+    **Select all** (setup stops with an error if any one is left unticked). Then click **Allow** (or **Continue**).
 11. Wait for the log at the bottom to say `Execution completed`. (If it says `HTTP 403`, see the note above.)
-12. Set the PIN: click the gear (**Project Settings**), scroll to **Script properties**, click **Add script
-    property**, type `PRINT_DESK_PIN` as the property and your PIN as the value (see "The PIN" below), click **Save
-    script properties**.
+12. Set the PIN: click the gear (**Project Settings**) and scroll to **Script properties**. Click **Edit script
+    properties** (setup has already added some), then **Add script property**, type `PRINT_DESK_PIN` as the
+    property and your PIN as the value (see "The PIN" below), and click **Save script properties**.
 13. Click **Deploy > New deployment**. Click the gear next to "Select type" and pick **Web app**.
 14. Set **Execute as: Me** and **Who has access: Anyone**, then click **Deploy**.
 15. Copy the **Web app URL** (it ends in `/exec`) and paste it into the team thread. It isn't a secret. The team puts
     it into the desk page.
 
-When the team sends a new version: paste the new `dist/Code.gs` over the old one (steps 4-5 and 8), run **setup**
-again (it changes nothing that is already set up), then **Deploy > Manage deployments**, click the pencil, set
-**Version: New version**, click **Deploy**. The URL stays the same.
+When the team sends a new version: paste the new `dist/Code.gs` over the old one (steps 4-5), paste the new
+[`appsscript.json`](appsscript.json) over the old one (step 7), save (step 8), run **setup** again (it changes
+nothing that is already set up), then **Deploy > Manage deployments**, click the pencil, set **Version: New
+version**, click **Deploy**. The URL stays the same.
 
 ## The PIN
 - **Use 8 or more characters, or a short phrase of 2-3 words** (for example three words you'll remember). The desk
   refuses to open with a PIN shorter than 6 characters or an easy one such as `123456`, `111111`, `121212`,
   `abcdef` or `password`: it shows "The desk is closed right now." That's on purpose. An easy PIN can be guessed,
   and the PIN is the only lock on the request form.
-- **Change it:** Project Settings > Script properties > `PRINT_DESK_PIN` > edit the value > **Save script
-  properties**. It works at once; no new deployment. Everyone who was signed in has to enter the new PIN.
+- **Change it:** Project Settings > Script properties > **Edit script properties** > change the value next to
+  `PRINT_DESK_PIN` > **Save script properties**. It works at once; no new deployment. Everyone who was signed in
+  has to enter the new PIN.
 - **Give it out** in person or by text, not in a group chat.
 - **Never paste the PIN** into a thread, the Sheet, a doc, an email to the team or a PR. The team never needs it.
 - **Locked out?** After 5 wrong PINs in 15 minutes the desk locks for an hour and emails you (at most once a day).
@@ -66,7 +70,8 @@ again (it changes nothing that is already set up), then **Deploy > Manage deploy
 - **Don't share the Sheet with edit rights.** That also shares the script and the PIN.
 
 ## Pausing or stopping the desk
-- **Pause:** Script properties > add `DESK_OPEN` with the value `false`. New visitors see "closed" and the request
+- **Pause:** Project Settings > Script properties > **Edit script properties** > **Add script property**, type
+  `DESK_OPEN` with the value `false` > **Save script properties**. New visitors see "closed" and the request
   form stops; people's ticket pages keep working. Set it back to `true` (or delete it) to reopen. Anyone who entered
   the PIN in the last 2 hours can carry on after you reopen; change the PIN if you don't want that.
 - **Stop completely:** **Deploy > Manage deployments**, pick the web app, **Archive**.

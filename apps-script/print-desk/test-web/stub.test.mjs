@@ -152,9 +152,9 @@ test("submit flow: upload then submit; the link from the stub renders on the suc
     uploadImpl: (o) => upload.uploadFile({ ...o, toBase64, sleep: noSleep }), sleep: noSleep,
   });
   assert.equal(r.ok, true);
-  assert.equal(r.data.ticket, 1009);
+  assert.equal(r.data.ticket, 1101);
   assert.ok(submit.safeTicketUrl(r.data.url, new URL(r.data.url)), r.data.url);
-  assert.match(r.data.url, /\/ticket\.html#1009\.[A-Za-z0-9_-]{22}$/);
+  assert.match(r.data.url, /\/ticket\.html#1101\.[A-Za-z0-9_-]{22}$/);
   const root = submit.renderSuccess(r.data, "pat@example.com", fakeDoc, new URL(r.data.url));
   assert.equal(root.byTag("a")[0].getAttribute("href"), r.data.url);
 });
@@ -193,7 +193,7 @@ test("submit answers from the contract: replayed, not emailed, UPLOAD_INCOMPLETE
 
 test("ticket.get examples render (ok, ready, new, files removed); filament row only with a cost", async () => {
   const key = "Zq3x9TbR2mWk7NpL4vYc8A";
-  for (const n of [1009, 1010, 1011, 1012]) {
+  for (const n of [1101, 1102, 1103, 1104]) {
     const r = await call("ticket.get", { ticket: n, key });
     assert.equal(r.ok, true, String(n));
     const root = ticket.renderTicket(r.data, fakeDoc);
@@ -206,13 +206,13 @@ test("ticket.get examples render (ok, ready, new, files removed); filament row o
   }
   for (const id of ["ticket.get/TICKET_NOT_FOUND", "ticket.get/TICKET_NOT_FOUND-closed-60-days", "ticket.get/TICKET_NOT_FOUND-blank-nonce"]) {
     await force(id);
-    assert.equal((await call("ticket.get", { ticket: 1009, key })).error.code, "TICKET_NOT_FOUND");
+    assert.equal((await call("ticket.get", { ticket: 1101, key })).error.code, "TICKET_NOT_FOUND");
   }
 });
 
 test("ticket.reply: echo with our clientMsgId; errors get words (TICKET_CLOSED still handled)", async () => {
   const id = ticket.newMsgId();
-  const r = await call("ticket.reply", { ticket: 1009, key: "Zq3x9TbR2mWk7NpL4vYc8A", body: "Thicker please", clientMsgId: id, hp: "" });
+  const r = await call("ticket.reply", { ticket: 1101, key: "Zq3x9TbR2mWk7NpL4vYc8A", body: "Thicker please", clientMsgId: id, hp: "" });
   assert.equal(r.data.message.id, id);
   assert.match(ticket.renderMessage(r.data.message, fakeDoc).textContent, /^You.*Thicker please$/s);
   for (const [exid, re] of [
@@ -222,10 +222,10 @@ test("ticket.reply: echo with our clientMsgId; errors get words (TICKET_CLOSED s
     ["ticket.reply/VALIDATION", /2,000/],
   ]) {
     await force(exid);
-    assert.match(ticket.replyErrorText((await call("ticket.reply", { ticket: 1009, key: "k", body: "x", clientMsgId: id, hp: "" })).error), re, exid);
+    assert.match(ticket.replyErrorText((await call("ticket.reply", { ticket: 1101, key: "k", body: "x", clientMsgId: id, hp: "" })).error), re, exid);
   }
   await force("ticket.reply/TICKET_CLOSED");
-  assert.equal((await call("ticket.reply", { ticket: 1009, key: "k", body: "x", clientMsgId: id, hp: "" })).error.code, "TICKET_CLOSED");
+  assert.equal((await call("ticket.reply", { ticket: 1101, key: "k", body: "x", clientMsgId: id, hp: "" })).error.code, "TICKET_CLOSED");
 });
 
 test("the stub serves the desk pages with 'self' added and nothing else changed in the CSP", async () => {

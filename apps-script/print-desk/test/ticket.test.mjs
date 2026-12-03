@@ -30,7 +30,7 @@ test('AC-10: the requester view carries every §6.1 field from the row', () => {
   const res = get(h, t.ticket, t.key);
   assert.equal(res.ok, true);
   assert.deepEqual(res.data, {
-    ticket: 1009,
+    ticket: 1101,
     title: 'Dishwasher rack clip',
     kind: 'new print',
     status: 'new',
@@ -66,7 +66,7 @@ test('ticket.get lists the files: model by name, photos numbered; unknown status
   ];
   const res = h.call({ v: 1, action: 'submit', session, hp: '', request: { ...BASE_REQUEST, modelLink: '' }, uploads: ids });
   const key = res.data.url.split('#')[1].split('.')[1];
-  const view = get(h, 1009, key).data;
+  const view = get(h, 1101, key).data;
   assert.deepEqual(view.files, [
     { role: 'model', name: 'clip.stl' },
     { role: 'photo', name: 'photo 1.jpg' },
@@ -74,9 +74,9 @@ test('ticket.get lists the files: model by name, photos numbered; unknown status
   ]);
   assert.equal(view.modelLink, null);
   h.apiWrite('tickets', 2, 'status', 'On hold?');
-  assert.equal(get(h, 1009, key).data.status, 'reviewing');
+  assert.equal(get(h, 1101, key).data.status, 'reviewing');
   h.apiWrite('tickets', 2, 'status', ' PRINTING ');
-  assert.equal(get(h, 1009, key).data.status, 'printing');
+  assert.equal(get(h, 1101, key).data.status, 'printing');
 });
 
 test('AC-12: wrong key, unknown number, bad format, revoked, blank or short nonce, closed 60 days: all identical', () => {
@@ -84,15 +84,15 @@ test('AC-12: wrong key, unknown number, bad format, revoked, blank or short nonc
   const notFound = get(h, t.ticket, 'A'.repeat(22));
   assert.equal(notFound.error.code, 'TICKET_NOT_FOUND');
   const same = (res, label) => assert.deepEqual(res, notFound, label);
-  same(get(h, 1010, t.key), 'unknown number');
+  same(get(h, 1102, t.key), 'unknown number');
   same(get(h, 999, t.key), 'too short a number');
-  same(get(h, '1009x', t.key), 'bad number');
+  same(get(h, '1101x', t.key), 'bad number');
   same(get(h, t.ticket, t.key.slice(1)), 'short key');
   same(get(h, t.ticket, t.key + 'A'), 'long key');
   same(get(h, t.ticket, t.key.replace(/^./, (c) => (c === '-' ? '_' : '-'))), 'wrong key');
   same(get(h, t.ticket, 'stub:TICKET_NOT_FOUND'), 'stub key');
   same(get(h, null, null), 'missing');
-  same(get(h, { n: 1009 }, t.key), 'object');
+  same(get(h, { n: 1101 }, t.key), 'object');
   assert.equal(get(h, String(t.ticket), t.key).ok, true, 'a numeric string is fine');
 
   const nonce = h.rows('tickets')[0].sys_link_nonce;
@@ -191,7 +191,7 @@ test('AC-11: a reply is stored as a requester row and returned; cleaned; last_ac
     at: '2026-12-03T15:05:20Z',
   });
   const row = h.rows('messages')[0];
-  assert.deepEqual([row.ticket, row.author, row.body, row.sys_msg_id], [1009, 'requester', 'Could it be a bit thicker?\nThanks', id.toLowerCase()]);
+  assert.deepEqual([row.ticket, row.author, row.body, row.sys_msg_id], [1101, 'requester', 'Could it be a bit thicker?\nThanks', id.toLowerCase()]);
   assert.equal(row.sys_emailed_at, '');
   assert.equal(h.rows('tickets')[0].last_activity_at.getTime(), h.clock.now());
   assert.deepEqual(get(h, t.ticket, t.key).data.messages, [res.data.message]);
