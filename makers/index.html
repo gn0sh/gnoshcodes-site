@@ -45,7 +45,7 @@
         <a href="#skills">Skills</a>
         <a href="#flashforge">Flashforge</a>
         <a href="#models">Models</a>
-        <a href="https://github.com/gn0sh/bambu-studio-settings">GitHub</a>
+        <a href="https://github.com/gn0sh/bambu-studio-settings">Skills on GitHub</a>
         <a href="../#tools">All tools</a>
       </nav>
     </div>
@@ -155,7 +155,16 @@
           <h3>Bambu Studio to Flashforge</h3>
           <span class="chip chip-ready"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6.2 12.6 1.9 8.3l1.8-1.8 2.5 2.5 6.1-6.1 1.8 1.8z"/></svg>Free</span>
         </div>
-        <p class="one">Turns a Bambu Studio project (.3mf) into one that opens in OrcaSlicer or Orca-Flashforge with your Flashforge printer, bed and filament already picked. Open it and press Slice.</p>
+        <p class="one">Turns a Bambu Studio project (.3mf) into one that opens in OrcaSlicer or Orca-Flashforge with your Flashforge printer, bed and filament already picked.</p>
+        <h4>Three steps</h4>
+        <ol class="steps2">
+          <li>Install <a class="tlink" href="https://github.com/OrcaSlicer/OrcaSlicer/releases">OrcaSlicer</a> (free), or use Orca-Flashforge if you have it.</li>
+          <li>Open the converter, drop in your Bambu Studio .3mf, pick your Flashforge model and filament, and press Convert. Then press Download.</li>
+          <li>In OrcaSlicer, choose File, Open Project, and pick the file you downloaded. If it asks whether to load the project&rsquo;s settings, say yes. Then press Slice.</li>
+        </ol>
+        <p class="note"><b>Not FlashPrint</b> FlashPrint can&rsquo;t open these files. Use OrcaSlicer or Orca-Flashforge.</p>
+        <p class="get"><a class="btn" href="https://gn0sh.github.io/bambu-to-flashforge/web/" aria-label="Open the converter: Bambu Studio to Flashforge">Open the converter <span class="arr" aria-hidden="true">&rarr;</span></a></p>
+        <p class="needs">It runs in your browser, and your file never leaves your computer. <a class="tlink" href="https://github.com/gn0sh/bambu-to-flashforge">Source code on GitHub</a>.</p>
         <div class="cols">
           <div>
             <h4>What carries over</h4>
@@ -169,21 +178,14 @@
           <div>
             <h4>Limits</h4>
             <ul class="lines">
-              <li>OrcaSlicer and Orca-Flashforge only. FlashPrint can&rsquo;t read these settings.</li>
               <li>One color only for now.</li>
               <li>0.4&nbsp;mm nozzle profiles only.</li>
-              <li>Orca can&rsquo;t mix adaptive layer heights with tree supports, so it keeps the tree supports, uses even layers and tells you. The command line can keep adaptive layers instead.</li>
+              <li>Orca can&rsquo;t mix adaptive layer heights with tree supports, so the converter keeps the tree supports and uses uniform layers, unless you tick &ldquo;Keep adaptive layer heights&rdquo;.</li>
               <li>Printers: Adventurer 5M, 5M Pro, A5, 3 and 4, AD5X, Guider 2s, 3 Ultra, 4 and 4 Pro, Artemis. PLA, PETG, ABS and TPU where Flashforge has a profile.</li>
             </ul>
           </div>
         </div>
-        <p class="note"><b>Testing</b> Tested by slicing: every converted test file sliced in OrcaSlicer with every part inside the Flashforge bed. Real-printer testing in progress, so print something small first. If you try it, tell us what you saw on GitHub.</p>
-        <h4>Two ways to use it</h4>
-        <ol class="steps2">
-          <li>No install: download <code>web/index.html</code> from GitHub and open it in your browser. Drop in your .3mf, pick your printer and filament, and press Convert. It works offline.</li>
-          <li>Command line: run <code>bambu2ff.py</code> with Python&nbsp;3 and numpy.</li>
-        </ol>
-        <p class="get"><a class="btn" href="https://github.com/gn0sh/bambu-to-flashforge" aria-label="Get it on GitHub: Bambu Studio to Flashforge">Get it on GitHub <span class="arr" aria-hidden="true">&rarr;</span></a></p>
+        <p class="note"><b>Testing:</b> Tested by slicing: every converted test file sliced in OrcaSlicer with every part inside the Flashforge bed. Real-printer testing in progress, so print something small first. If you try it, tell us what you saw on GitHub.</p>
         <p class="needs">License: AGPL-3.0. The printer and filament settings come from the Flashforge profiles in <a class="tlink" href="https://github.com/OrcaSlicer/OrcaSlicer">OrcaSlicer</a>, which is AGPL-3.0 too. Your original file is never changed.</p>
       </li>
     </ul>
@@ -240,7 +242,7 @@
     </a>
     <nav aria-label="Makers links">
       <a href="https://github.com/gn0sh/bambu-studio-settings">The skills on GitHub</a>
-      <a href="https://github.com/gn0sh/bambu-to-flashforge">The Flashforge converter on GitHub</a>
+      <a href="https://gn0sh.github.io/bambu-to-flashforge/web/">The Flashforge converter</a>
       <a href="https://makerworld.com/en/models/3714490-tumbler-vault-gift-card-puzzle-box">Tumbler Vault on MakerWorld</a>
       <a href="../">More from gnoshcodes</a>
     </nav>
