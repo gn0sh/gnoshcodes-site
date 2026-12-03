@@ -29,3 +29,9 @@ Community-reported, to confirm at first deploy (task R1 in `docs/tasks/print-des
 ## Site
 - Repo `gn0sh/gnoshcodes-site` is public (checked with `gh api`, 2026-12-03); Pages serves the `gh-pages` branch,
   whose tree mirrors `main` (including `docs/`). There is no sitemap; `robots.txt` allows everything.
+
+## Publish allowlist and HTTPS (D1, 2026-12-03)
+
+- Publishing: `scripts/publish-pages.sh` (allowlist, `--dry-run`). Dry run: 39 files, `desk-i216781j4t/` included, 0 from `apps-script/`, 0 sitemap files. `robots.txt` on `main` is identical to `gh-pages` (`User-agent: *`, `Allow: /`).
+- Existing `gh-pages` also carries `README.md` and `docs/quick-invoice-page-research.md`; the allowlist drops them, so the first publish removes both from the live site.
+- Pages `https_enforced`: **unverified**. `gh api repos/gn0sh/gnoshcodes-site/pages` returns 403 from the agent proxy, and `curl -sI http://gnoshcodes.com` is blocked too (host not allowed). Needs a check from Brian's side: Settings > Pages > "Enforce HTTPS" checked, or `curl -sI http://gnoshcodes.com` shows `301` to `https://`.
