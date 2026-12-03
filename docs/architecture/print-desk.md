@@ -45,7 +45,8 @@ The `docs/platform-facts.md` file holds the same list for the repo.
                                      Sheet "Print Desk inbox"  Drive "Print Desk files"  MailApp
                                      tabs tickets/messages/…   _staging/, #1009 …/        (Brian's Gmail)
                                             ▲                       ▲
-                       Brian (Sheets UI) ───┤        Lead (Sheets + Drive connectors)
+       Lead (Sheets connector, this Sheet only;   Brian (Sheets UI, signs desk text via onOwnerEdit;
+       writes status + draft/note rows, §12.4) ─┤    downloads files from Drive) ─┘
 ```
 | Component | Responsibility |
 |---|---|
