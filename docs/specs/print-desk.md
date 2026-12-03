@@ -4,7 +4,8 @@
 - Status: draft for build (2026-12-03). Architecture: [`docs/architecture/print-desk.md`](../architecture/print-desk.md),
   ADR [`0001`](../adr/0001-print-desk-backend.md), tasks [`docs/tasks/print-desk.md`](../tasks/print-desk.md).
 - **Primary user: Brian and the people he gives the PIN to (confirmed by CEO via Lead, 2026-12-03).** Owner side:
-  Brian and his assistant AI, the Lead, which sweeps the inbox through its Google Sheets and Drive connectors.
+  Brian and his assistant AI, the Lead, which sweeps the inbox through its Google Sheets connector (this Sheet only)
+  and drafts replies that Brian approves.
 
 ## Goal
 People without a Claude account can ask Brian for a free 3D print and follow it to pickup, from a private page on
@@ -26,25 +27,34 @@ Gate
 - **AC-1** The desk page asks for a PIN before showing the form. The form and every upload and submit call need a
   valid server-issued session; without it the server rejects the call (`SESSION_INVALID`). Checked server-side.
 - **AC-2** A wrong PIN returns `PIN_WRONG`. 5 wrong PINs within 15 minutes lock the gate for everyone for 1 hour
-  (`GATE_LOCKED`, with the unlock time); a correct PIN is also refused while locked. Brian gets one email per lock.
+  (`GATE_LOCKED`, with the unlock time); a correct PIN is also refused while locked. Sessions already issued keep
+  working during a lock. Brian gets at most one lockout email per 24 hours.
 - **AC-3** The PIN lives only in the script's Script Properties (`PRINT_DESK_PIN`), set by Brian. It never appears
   in the repo, docs, PR text, logs, emails or the Sheet. Changing the property takes effect on the next request
-  without a redeploy and ends every open session. A PIN shorter than 6 characters, or none, keeps the gate closed
-  (`GATE_CLOSED`).
+  without a redeploy and ends every open session. A PIN shorter than 6 characters, a weak one (repeated, sequential
+  or common, e.g. `123456`, `121212`, `password`), or none keeps the gate closed (`GATE_CLOSED`). Brian is advised
+  to use 8+ characters or a short phrase.
 Form
 - **AC-4** Fields: kind (new print / reprint / fix / other), title, link to model, model file (STL, 3MF, STEP;
   max 25 MB), up to 3 photos, colors (swatches, "any color", color note), quantity (1-20), size, need-by date,
-  notes, name, email. Required: kind, title, name, email; for kind "new print" a model link or model file.
+  notes, name, email. Required: kind, title, name, email; for kind "new print" a model link or model file. Colors
+  are the starter palette (black, white, gray, silver, red, orange, yellow, green, blue, purple, pink, brown, gold,
+  clear) until Brian lists his filaments. Below the form a privacy line reads: "We keep your name, email, request and
+  files to handle your print. Brian and his AI assistant can see them. Files are deleted 60 days after your ticket
+  closes, and your name, email and messages a year after. To have them deleted sooner, say so in a reply on your
+  ticket page."
 - **AC-5** Photos are shrunk in the browser to about 2 MB or less (JPEG, long side at most 2560 px) before upload;
   the server refuses a photo over 2.5 MB or one that is not a JPEG by its first bytes.
 - **AC-6** The server refuses a model file over 25 MB (26,214,400 bytes), with a wrong extension, or whose first
   bytes don't match its type (STL ASCII/binary, 3MF zip, STEP `ISO-10303-21;`), with `FILE_TYPE` / `FILE_TOO_BIG`.
 - **AC-7** A filled honeypot field, or a submit less than 15 seconds after the PIN was accepted, is refused
   (`BOT_CHECK`). The form keeps what the person typed so a real person can retry.
-- **AC-8** One session can submit one ticket (`SESSION_USED` after). Daily caps (tickets, upload bytes, replies)
-  return `RATE_LIMITED`.
+- **AC-8** One session can submit one ticket (`SESSION_USED` after). Daily caps return `RATE_LIMITED`: 15 tickets,
+  1 ticket per email address, 100 MB of uploaded bytes (counted as they arrive), 100 replies, 10 replies per ticket.
+  Uploads also pause when Brian's Drive has under 2 GB free (text-only requests still work).
 Ticket
-- **AC-9** On submit the person gets the next ticket number (first one #1009, never reused, no gaps from races)
+- **AC-9** On submit the person gets the next ticket number (first one #1009, never reused, no gaps from races;
+  the Sheet is the only counter)
   and a private link of the form `.../ticket.html#<number>.<key>` with a 128-bit key. The link is shown on screen
   with a copy button and emailed.
 - **AC-10** The ticket page, opened with the link, shows: number, title, kind, a status stepper
@@ -54,25 +64,36 @@ Ticket
   row reading exactly: `for educational purposes only - gnoshcodes doesn't charge for 3D prints`.
 - **AC-11** The ticket page has no upload control. The requester can post a text reply (max 2,000 characters).
 - **AC-12** A wrong or missing key shows the same "ticket not found" for every case (no hint whether the number
-  exists).
+  exists); the key is checked before anything else. A ticket closed for 60 days or more is also "not found" (the
+  link expires), unless Brian reopens it.
 Emails (to the requester, plain text, from Brian's Gmail)
 - **AC-13** Sent on: ticket created (with link), status changed to `printing`, status changed to `ready`, and each
-  desk reply (with the reply text). Each includes the ticket link. Each is sent at most once.
-- **AC-14** Status changes and desk replies made in the Sheet (by Brian or the Lead) are emailed within about 10
-  minutes. Emails that hit the daily quota are queued and sent the next day, not lost.
+  desk reply (with the reply text). Each includes the ticket link. Each is sent at most once. Subject is
+  `Print desk #<n>`; bodies are fixed templates and contain no requester-written text (no title, name or notes),
+  only the number, status, link and Brian's own text. An email whose address was changed in the Sheet after the
+  ticket was created is not sent; Brian is told in the digest.
+- **AC-14** Status changes (by Brian or the Lead) and desk replies Brian approved are emailed within about 10
+  minutes. Emails that hit the daily quota are queued and sent the next day, not lost. Text the Lead wrote reaches
+  a requester only after Brian approves it in the Sheets UI (changes `draft` to `desk`); a `desk` row, `ready_note`
+  or `filament_cost` written or changed outside the Sheets UI is held, never shown or emailed, and listed in the
+  digest. Desk replies over 2,000 characters, `ready_note` over 500 and `filament_cost` over 80 are held too.
 Owner side
 - **AC-15** Every ticket is a row in the "Print Desk inbox" Sheet; replies are rows in a `messages` tab; files are
-  in a private Drive folder per ticket. Brian or the Lead sets status from a dropdown, replies by adding a
-  `messages` row with author `desk`, adds private notes with author `note` (never shown or emailed), and downloads
-  files from the ticket's folder link.
-- **AC-16** Brian gets at most one digest email per 5-minute run listing new tickets and requester replies
-  (can be turned off).
+  in a private Drive folder per ticket. Brian or the Lead sets status from a dropdown and adds private notes with
+  author `note` (never shown or emailed). Brian replies with author `desk`, writes `ready_note` and `filament_cost`,
+  and downloads files from the ticket's folder link. The Lead writes only `draft` replies (never shown or emailed)
+  and `note` rows, proposes `ready_note` / `filament_cost` in a `note`, works from this Sheet only, and never opens
+  model files, photos or requester links (architecture §12.4).
+- **AC-16** Brian gets at most one digest email per hour listing new tickets, requester replies, Lead drafts and
+  held text (can be turned off). Owner emails (digest, lockout, alerts) are capped at 15 a day, apart from the
+  requester emails' budget.
 Privacy and retention
 - **AC-17** Only the link holder and the owner side can see a ticket. The page shows the requester's name but masks
   the email. Nothing on the ticket page loads from a third party with the key in the URL; the key is in the URL
   fragment and pages send no referrer.
 - **AC-18** Files of a ticket are moved to Drive trash 60 days after it is `done` or `cancelled` (Drive deletes them
-  for good 30 days later); uploads never attached to a ticket are trashed after 24 hours.
+  for good 30 days later); uploads never attached to a ticket are deleted permanently (not trashed) after 24 hours.
+  Ticket rows and messages are blanked 1 year after close (task B10, due 2027-11-15).
 Private page
 - **AC-19** The desk pages carry `<meta name="robots" content="noindex, nofollow">`, are linked from nowhere on
   the site, and are not in `robots.txt` or any sitemap.
@@ -82,17 +103,21 @@ Private page
 ## Assumptions (made by the architect; reversible unless noted)
 1. Backend is a Google Apps Script web app bound to the "Print Desk inbox" Sheet (ADR 0001). Default direction,
    pending Brian's confirmation.
-2. Ticket numbers start at #1009 to continue the existing numbering. If another system still hands out numbers
-   (the earlier desk for Claude users), the Sheet becomes the one counter; see open question 1 in the architecture.
-3. "Purge" = move to Drive trash (auto-deleted after 30 days), not an immediate permanent delete. Ticket rows (name,
-   email, thread) are kept; see open question 2.
-4. Ticket links stay valid after the ticket closes; Brian can issue a new link (old one stops working) by ticking
-   `send_new_link`.
-5. Requester replies are allowed on closed tickets until the files are purged (then read-only).
-6. The color swatch list is a starter palette (architecture §5.3) until Brian names his filament colors.
+2. Ticket numbers start at #1009 to continue the existing numbering. **Decided (2026-12-03): this Sheet is the only
+   ticket counter**; the earlier desk issues no more numbers.
+3. **Decided:** closed tickets' files go to Drive trash 60 days after close (auto-deleted 30 days later); unattached
+   staging uploads are deleted permanently after 24 hours. Ticket rows (name, email, thread) are kept 1 year after
+   close, then blanked (dated task B10).
+4. Ticket links stay valid for 60 days after the ticket closes, then show "not found"; Brian can issue a new link
+   (old one stops working) by ticking `send_new_link`.
+5. Requester replies are allowed while the link works (including on closed tickets, up to 60 days after close).
+6. **Decided:** ship the starter color palette (architecture §5.3); Brian edits one list when he names his filaments.
 7. Emails are plain text, sent with MailApp from Brian's Gmail with the name "gnoshcodes print desk"; consumer
    quota is 100 recipients a day, so daily ticket cap defaults to 15.
-8. The desk path is not a secret (the repo is public); the PIN is the control.
+8. The desk path is not a secret (the repo is public); the PIN is the control. Recommended PIN: 8+ characters or
+   a short phrase.
+9. Security review S1 (2026-12-03) is folded into these ACs and the architecture; dispositions in
+   `docs/tasks/print-desk.md`.
 
 ## Panels
 Brain Trust and Focus Group skipped: internal tool for the CEO and people he hands the PIN to, $0, reversible.

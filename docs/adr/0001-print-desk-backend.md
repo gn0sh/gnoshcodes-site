@@ -1,14 +1,15 @@
 # ADR 0001: Print Desk backend on Google Apps Script, Sheet and Drive
 
-- Status: Proposed (2026-12-03), default direction pending Brian's confirmation. Needs a `security-engineer`
-  review before build.
+- Status: Accepted (2026-12-03). Brian confirmed Apps Script + Sheet + Drive under his account and an own PIN page
+  over a Google Form. Security review S1 (`docs/reviews/security-print-desk-arch-73fac26.md`) folded in: decisions
+  5, 6, 7, 8 and the consequences below changed.
 - Feature: `print-desk`. Spec: [`docs/specs/print-desk.md`](../specs/print-desk.md). Architecture:
   [`docs/architecture/print-desk.md`](../architecture/print-desk.md).
 
 ## Context
 gnoshcodes.com is static GitHub Pages. The Print Desk needs a server for: a PIN check that can't be bypassed,
 uploads up to 25 MB, a ticket counter, private ticket pages, emails, and an owner inbox the Lead can read and write
-with the Google Sheets and Drive connectors it already has. Constraints: $0, no new accounts, Brian sets the PIN
+with the Google Sheets connector it already has. Constraints: $0, no new accounts, Brian sets the PIN
 himself in a server-side store.
 
 ## Decision
@@ -18,7 +19,7 @@ himself in a server-side store.
    `credentials: "omit"`. Every response is JSON from `ContentService` in an `{ok, data | error}` envelope (Apps
    Script can't set HTTP status codes).
 2. **The Sheet is the owner UI and the Lead's API.** Tabs `tickets`, `messages`, `uploads`, `outbox`, `log`.
-   Owner and Lead edit only named owner columns and append `messages` rows; a 5-minute time trigger notices status
+   Brian edits only named owner columns and appends `messages` rows (the Lead less, decision 8); a 5-minute time trigger notices status
    changes and new desk replies and sends emails (API edits don't fire `onEdit`, so polling is the one path).
 3. **Least-privilege scopes, set explicitly in `appsscript.json`:** `spreadsheets.currentonly` (only this Sheet),
    `drive.file` (only files the app made), `script.send_mail` (MailApp, not GmailApp), `script.external_request`,
@@ -31,19 +32,31 @@ himself in a server-side store.
    documents no request-size limit for `doPost` (so a single 33 MB base64 POST is unproven), each execution stays
    small in memory and time, and phones get progress and per-chunk retry. Spike B0 measures the real limits.
 5. **PIN gate with global lockout and HMAC sessions.** PIN in Script Properties. Apps Script can't see client IPs,
-   so lockout is global: 5 wrong in 15 minutes locks the gate 1 hour for everyone and emails Brian. A correct PIN
+   so lockout is global: 5 wrong in 15 minutes locks the gate 1 hour for everyone and emails Brian (at most once
+   per 24 h); sessions already issued keep working during a lock, and weak PINs keep the gate closed. A correct PIN
    returns a 2-hour HMAC-SHA256 session token; the HMAC key mixes an auto-generated secret with a hash of the
    current PIN, so changing the PIN ends all sessions. Lockout state is kept in Script Properties (durable), not
    CacheService (which may evict).
 6. **Ticket links are HMAC-derived, not stored.** *Deviation from the brief (which said: random token, store its
-   SHA-256).* Key = first 128 bits of `HMAC-SHA256(LINK_SECRET, "<ticket>:<link_nonce>")`, base64url; the Sheet
+   SHA-256).* Key = first 128 bits of `Utilities.computeHmacSha256Signature("<ticket>:<link_nonce>", LINK_SECRET)`
+   (value first, key second; test vector in architecture §10), base64url; the Sheet
    holds only the random `link_nonce`, `LINK_SECRET` lives in Script Properties. Why: with hash-only storage the
    server can never show the link again, so the "printing", "ready" and reply emails couldn't carry it and a failed
    first email would lose it. With this scheme the Sheet alone still can't produce a link (it needs the secret, which
    only the script editor sees), every email carries the link, and a new nonce revokes a link. Rotating
    `LINK_SECRET` revokes every link at once (emergency).
 7. **Ticket counter under `LockService`**: next number = max(`NEXT_TICKET` property, highest number in the Sheet + 1),
-   seeded at 1009, so rows the Lead adds by hand can't collide.
+   seeded at 1009, so rows added by hand can't collide. This Sheet is the only ticket counter.
+8. **The Lead drafts; Brian signs what requesters see** (security review S1, finding 1, high). The Lead reads
+   untrusted requester text, so its output must not reach a requester on its own. The Lead writes only `status` and
+   `messages` rows with author `draft` or `note`. Text shown or emailed to a requester (`desk` rows, `ready_note`,
+   `filament_cost`) must carry an HMAC signature (`HMAC_SECRET`, which the Lead can't read) that only an installable
+   `onEdit` trigger writes. Google documents that API writes never fire triggers, so the Lead's connector writes can't
+   be signed; Brian's own edits in the Sheets UI are. Brian approves a draft by changing its author to `desk`.
+   Unsigned or over-cap text (2,000 / 500 / 80 chars) is held and listed in his digest. Lead sweeps run with this
+   Sheet only (no Gmail, other Drive, artifacts or web) and never open model files or requester links. Requester
+   emails carry no requester text (fixed templates, subject `Print desk #<n>`) and go only to the address signed at
+   creation (`sys_email_sig`).
 
 ## Alternatives considered
 - **Cloudflare Workers + D1/KV/R2 + an email API (Resend, Postmark, MailChannels).** Strongest case for it: real
@@ -63,6 +76,16 @@ himself in a server-side store.
   Single POST relies on an undocumented limit; joining needs the whole 25 MB decoded in one execution (Apps Script
   byte arrays are JS number arrays, memory-heavy). Kept as the fallback if the resumable proxy fails the spike.
 - **`DriveApp` / `GmailApp`.** Less code, but full Drive and Gmail scopes for an anonymous-facing web app. Rejected.
+- **Lead boundary as a written rule only** (the original design: the Lead guide marks requester text untrusted, the
+  Lead may write `desk` rows). Strongest case: zero code, the Lead is Brian's own assistant, and the desk is tiny.
+  Rejected: an injected instruction is exactly the case where the Lead stops following its guide, and the result
+  (other requesters' names and emails mailed out from Brian's Gmail) is not reversible.
+- **No Lead access at all** (Brian sweeps alone). Strongest case: removes the risk completely. Rejected: the Lead's
+  triage and drafting is half the reason for the Sheet; with signatures the residual is a wrong status or a bad
+  draft Brian reads first.
+- **Approval by a checkbox or a menu item instead of the edit trigger.** A checkbox can be ticked by the Lead through
+  the API, so it proves nothing; a menu needs the `script.container.ui` scope and a computer. The edit trigger needs
+  no new scope; its gap (mobile apps, F13 in the architecture) is checked at first deploy.
 - **Standalone script with `openById`.** Keeps the script separate from the Sheet (a Sheet editor could otherwise
   open the script and read Script Properties), but needs the full `spreadsheets` scope. Rejected while the Sheet is
   shared with no one; revisit if Brian ever shares it with edit rights.
@@ -73,8 +96,15 @@ himself in a server-side store.
 - Consumer quotas bound the desk (verified, see architecture §2): 100 email recipients a day, 6 min per execution,
   90 min a day of trigger runtime, 30 simultaneous executions per user. Daily ticket cap defaults to 15.
 - Global lockout means anyone who knows the path can lock the gate for an hour at a time (denial of service on a
-  free internal tool, accepted; Brian is emailed and can unlock).
-- Status emails lag up to ~5 minutes (trigger interval).
+  free internal tool, **accepted** after S1 finding 5): the `/exec` URL is public in the repo, 5 POSTs an hour keep
+  the gate locked, and floods can fill the 30 simultaneous executions. Mitigations: issued sessions keep working,
+  `health` no longer reveals gate state, Brian gets one email a day and can unlock, change the PIN or close the desk.
+  Recorded option, not built: carry the deployment id in the link fragment Brian hands out instead of the repo.
+- Any change to the scope list (including the `openById` and `script.container.ui` fallbacks) needs a new
+  `security-engineer` review first.
+- Replies Brian writes on the Sheets mobile apps may need approval from a computer if the edit trigger doesn't fire
+  there (checked at first deploy).
+- Status emails lag up to ~5 minutes (trigger interval); Lead-drafted replies wait for Brian.
 - Each request is a cold-ish Apps Script execution (about 1-3 s). Fine for a low-volume desk.
 - Google could change anonymous web-app access or the redirect/CORS behaviour; that is unversioned and only
   community-documented. The alternative above is the exit.

@@ -14,11 +14,17 @@ Verified in Google's docs:
   [Content Service](https://developers.google.com/apps-script/guides/content)
 - Drive resumable uploads: chunks in multiples of 256 KB, `308` until complete, session URI valid one week.
   [Drive uploads](https://developers.google.com/workspace/drive/api/guides/manage-uploads)
+- "Script executions and API requests don't cause triggers to run" (`setValue` doesn't fire `onEdit`), so the
+  Lead's Sheets-connector writes never fire the owner-approval edit trigger.
+  [Triggers](https://developers.google.com/apps-script/guides/triggers)
+- Drive `about.get` (storage quota) is authorized by `drive.file`.
+  [about.get](https://developers.google.com/workspace/drive/api/reference/rest/v3/about/get)
 
 Community-reported, to confirm at first deploy (task R1 in `docs/tasks/print-desk.md`):
 - `text/plain` POST from another origin works without preflight and the redirected JSON is readable.
 - The real `doPost` body cap; `UrlFetchApp` with `Content-Range` and a `308` reply; `getActiveSpreadsheet()` in a
   bound web app under `spreadsheets.currentonly`.
+- Unverified: an installable `onEdit` fires for edits made in the Sheets mobile apps.
 
 ## Site
 - Repo `gn0sh/gnoshcodes-site` is public (checked with `gh api`, 2026-12-03); Pages serves the `gh-pages` branch,
