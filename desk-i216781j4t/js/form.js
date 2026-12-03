@@ -141,6 +141,11 @@ function init() {
   const requestSection = $("request");
   let pendingResume = false;
   let sending = false;
+  // aria-disabled (not disabled) so keyboard focus stays on the button; clicks are ignored while busy.
+  function setBusyBtn(on) {
+    if (on) sendBtn.setAttribute("aria-disabled", "true");
+    else sendBtn.removeAttribute("aria-disabled");
+  }
 
   buildSwatches($("swatches"));
   const today = todayInChicago();
@@ -334,7 +339,7 @@ function init() {
     const problems = [];
     if (picked.length > take.length) problems.push("Only 3 photos fit, so we kept the first ones.");
     preparing += take.length;
-    sendBtn.disabled = true;
+    setBusyBtn(true);
     status.textContent = take.length > 1 ? "Getting your photos ready…" : "Getting your photo ready…";
     for (const file of take) {
       try {
@@ -346,7 +351,7 @@ function init() {
         preparing--;
       }
     }
-    sendBtn.disabled = preparing > 0;
+    setBusyBtn(preparing > 0);
     renderFiles();
     status.textContent = photos.length ? `${photos.length} of 3 photos ready.` : "";
     if (problems.length) fileError("photos", problems.join(" "));
@@ -354,7 +359,7 @@ function init() {
 
   function setSendingUi(on) {
     sending = on;
-    sendBtn.disabled = on;
+    setBusyBtn(on);
     if (on) sendBtn.setAttribute("aria-busy", "true");
     else sendBtn.removeAttribute("aria-busy");
     for (const f of [model, ...photos]) if (f && f.ui) f.ui.remove.disabled = on;

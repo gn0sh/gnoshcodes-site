@@ -287,13 +287,17 @@ function init() {
     closedNote.hidden = open;
   }
 
+  let loading = false;
   async function load({ announce = false } = {}) {
     ref = parseFragment(location.hash);
     if (!ref) return notFound();
     if (view.hidden) showState("Loading your ticket…", { busy: true });
-    refreshBtn.disabled = true;
+    if (loading) return;
+    loading = true;
+    refreshBtn.setAttribute("aria-disabled", "true");
     const res = await call("ticket.get", { ticket: ref.ticket, key: ref.key });
-    refreshBtn.disabled = false;
+    loading = false;
+    refreshBtn.removeAttribute("aria-disabled");
     if (!res.ok) {
       if (res.error.code === "TICKET_NOT_FOUND") return notFound();
       if (view.hidden) return showState(replyErrorText(res.error), { retry: true });
@@ -339,7 +343,7 @@ function init() {
     if (!v.ok) return replyError(replyErrorText({ code: "VALIDATION" }));
     if (!draftId) draftId = newMsgId();
     sending = true;
-    replyBtn.disabled = true;
+    replyBtn.setAttribute("aria-disabled", "true");
     replyBtn.setAttribute("aria-busy", "true");
     status.textContent = "Sending your reply…";
     const res = await call("ticket.reply", {
@@ -350,7 +354,7 @@ function init() {
       hp: $("reply-hp").value,
     });
     sending = false;
-    replyBtn.disabled = false;
+    replyBtn.removeAttribute("aria-disabled");
     replyBtn.removeAttribute("aria-busy");
     if (res.ok) {
       draftId = null;

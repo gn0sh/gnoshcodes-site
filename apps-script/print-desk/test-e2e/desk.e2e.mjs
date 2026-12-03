@@ -108,7 +108,12 @@ for (const m of MATRIX) {
       await page.fill('#f-email', 'pat@example.com');
       await axeScan(page, 'form filled', m.name);
       await post(base, '/__dev/clock?minutes=2'); // past the 15 s fill-time check
-      await page.click('#send');
+      // keyboard: Enter on Send keeps focus on the button while busy (aria-disabled, not disabled)
+      await page.focus('#send');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('#send[aria-busy=true]');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'send', 'focus stays on Send while busy');
+      assert.equal(await page.getAttribute('#send', 'disabled'), null, 'Send is not natively disabled');
       await page.waitForSelector('#done:not([hidden])', { timeout: 120000 });
       assert.equal(await page.evaluate(() => document.activeElement.id), 'success-h');
       const link = await page.inputValue('#ticket-link');
@@ -137,9 +142,21 @@ for (const m of MATRIX) {
         assert.equal(r.status, 200, `edit ${col}`);
       }
       await post(base, '/__dev/tick');
-      await tp.click('#refresh');
+      await tp.focus('#refresh');
+      await tp.keyboard.press('Enter');
       await tp.waitForFunction(() => document.querySelector('#ticket-view')?.textContent.includes('the clip is queued for Friday'));
+      await tp.waitForFunction(() => document.querySelector('#status')?.textContent === 'Ticket updated.');
+      assert.equal(await tp.evaluate(() => document.activeElement.id), 'refresh', 'focus stays on Refresh');
+      assert.equal(await tp.getAttribute('#refresh', 'aria-disabled'), null);
       await axeScan(tp, 'ticket with desk reply', m.name);
+
+      // ---- keyboard reply keeps focus on Send reply ----
+      await tp.fill('#f-reply', 'Thanks, Friday works.');
+      await tp.focus('#send-reply');
+      await tp.keyboard.press('Enter');
+      await tp.waitForFunction(() => document.querySelector('#status')?.textContent === 'Reply sent.');
+      assert.equal(await tp.evaluate(() => document.activeElement.id), 'send-reply', 'focus stays on Send reply');
+      assert.equal(await tp.getAttribute('#send-reply', 'aria-disabled'), null);
 
       // ---- status to printing shows in the stepper ----
       assert.equal((await postJson(base, '/__dev/edit', { tab: 'tickets', row: ticketRow, col: 'status', value: 'printing' })).status, 200);

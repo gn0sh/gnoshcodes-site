@@ -76,7 +76,7 @@ input[type=date]{max-width:14rem}
   border-radius:var(--radius-md);box-shadow:var(--shadow-key);cursor:pointer;transition:transform var(--duration-press) var(--ease-plain)}
 .btn:hover{background:var(--action-hover)}
 .btn:active{transform:translateY(3px);box-shadow:var(--shadow-key-pressed)}
-.btn:disabled,.btn[aria-busy=true]{opacity:.6;cursor:not-allowed}
+.btn:disabled,.btn[aria-disabled=true],.btn[aria-busy=true]{opacity:.6;cursor:not-allowed}
 .btn-quiet{background:transparent;color:var(--ink);border:2px solid var(--line-strong);box-shadow:none}
 .btn-quiet:hover{background:var(--surface)}
 #send,#unlock,#send-reply{width:100%}
