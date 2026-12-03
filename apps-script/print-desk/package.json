@@ -14,7 +14,9 @@
     "test:all": "node --test test/*.test.mjs test-web/*.test.mjs",
     "build": "node build.mjs",
     "stub": "node dev/stub.mjs",
-    "dev": "node dev/server.mjs"
+    "dev": "node dev/server.mjs",
+    "setup:check": "node setup/setup-print-desk.mjs --check",
+    "setup:bundle": "node setup/bundle.mjs"
   },
   "devDependencies": {
     "axe-core": "^4.14.1"
