@@ -3,6 +3,8 @@
  * - submit: session, honeypot, server-side fill time, validation, uploads, then under the script lock: replay,
  *   day cap, one ticket per email address per day, counter, row. After the lock: Drive folder, uploads attach
  *   seam (B4), created email (inline, outbox fallback).
+ * - ticket.get / ticket.reply: the link key is checked before anything else (links.gs). Only signed, in-cap
+ *   owner text is shown (§11.2); draft and note rows never are.
  */
 
 const URL_HTTPS_ = /^https:\/\/[^\s\/?#:@]+(?::\d{1,5})?(?:[\/?#][^\s]*)?$/i;
@@ -342,6 +344,197 @@ function parseIsoDay_(s) {
 
 function addDaysIso_(ymd, days) {
   return new Date(parseIsoDay_(ymd) + days * DAY_MS_).toISOString().slice(0, 10);
+}
+
+// ---------------------------------------------------------------------------------------------- ticket.get
+
+function actionTicketGet_(req) {
+  const ticket = ticketFromLink_(req.ticket, req.key);
+  return ticketView_(ticket);
+}
+
+/** The requester's view of a ticket (§6.1 ticket.get). */
+function ticketView_(ticket) {
+  const n = Number(ticket.ticket);
+  const createdAt = cellDate_(ticket.created_at);
+  const changedAt = cellDate_(ticket.sys_status_changed_at) || createdAt;
+  const ownerOk = sigMatches_(ownerSigParts_(ticket), ticket.sys_owner_sig);
+  const readyNote = String(ticket.ready_note);
+  const cost = String(ticket.filament_cost);
+  const purged = String(ticket.sys_files_purged_at).trim() !== '';
+  const link = String(ticket.model_link);
+  return {
+    ticket: n,
+    title: cleanText_(ticket.title),
+    kind: KINDS.indexOf(String(ticket.kind)) >= 0 ? String(ticket.kind) : 'other',
+    status: viewStatus_(ticket.status),
+    statusChangedAt: changedAt ? isoUtc_(changedAt) : null,
+    createdAt: createdAt ? isoUtc_(createdAt) : null,
+    needBy: needByText_(ticket.need_by),
+    quantity: Number(ticket.quantity) || 0,
+    colors: colorList_(ticket.colors),
+    colorNote: cleanText_(ticket.color_note),
+    size: cleanText_(ticket.size),
+    modelLink: link && URL_HTTPS_.test(link) ? link : null,
+    notes: cleanText_(ticket.notes),
+    name: cleanText_(ticket.requester_name),
+    emailMasked: maskEmail_(ticket.requester_email),
+    readyNote: ownerOk && readyNote && readyNote.length <= LIMITS.readyNoteMax ? cleanText_(readyNote) || null : null,
+    filamentCost: ownerOk && cost && cost.length <= LIMITS.filamentCostMax ? cleanText_(cost) || null : null,
+    files: purged ? [] : ticketFiles_(n),
+    filesRemoved: purged,
+    canReply: true,
+    messages: visibleMessages_(n),
+  };
+}
+
+/** sig parts of Brian's owner text (§5.2 sys_owner_sig, §11.2); onOwnerEdit (B7) signs with the same parts. */
+function ownerSigParts_(ticket) {
+  return ['owner', Number(ticket.ticket), String(ticket.ready_note), String(ticket.filament_cost)];
+}
+
+/** sig parts of a desk message (§5.2 sys_approved_sig, §11.2). */
+function deskSigParts_(msg) {
+  return ['desk', Number(msg.ticket), String(msg.body)];
+}
+
+/** Lowercased, trimmed status; unknown values read as "reviewing" (§6.1). */
+function viewStatus_(value) {
+  const s = normalizeStatus_(value);
+  return STATUSES.indexOf(s) >= 0 ? s : 'reviewing';
+}
+
+function normalizeStatus_(value) {
+  return String(value === undefined || value === null ? '' : value)
+    .trim()
+    .toLowerCase();
+}
+
+function needByText_(value) {
+  if (isDate_(value)) return Utilities.formatDate(value, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  const s = String(value).trim();
+  return parseIsoDay_(s) === null ? null : s;
+}
+
+function colorList_(value) {
+  return String(value)
+    .split(',')
+    .map(function (c) {
+      return c.trim();
+    })
+    .filter(Boolean);
+}
+
+/** p***@example.com: first character of the local part, then *** (AC-17). */
+function maskEmail_(value) {
+  const s = String(value);
+  const at = s.lastIndexOf('@');
+  if (at < 1) return '***';
+  return s.charAt(0) + '***' + s.slice(at);
+}
+
+/** The ticket's files as the page lists them: model by its sanitized name, photos as `photo k.jpg`. */
+function ticketFiles_(n) {
+  const t = openTable_('uploads');
+  if (!t) return [];
+  const out = [];
+  let photo = 0;
+  t.readRecords().forEach(function (u) {
+    if (Number(u.ticket) !== n || String(u.ticket) === '') return;
+    const status = String(u.status);
+    if (status !== 'complete' && status !== 'attached') return;
+    if (String(u.role) === 'model') out.push({ role: 'model', name: String(u.file_name) });
+    else if (String(u.role) === 'photo') {
+      photo += 1;
+      out.push({ role: 'photo', name: 'photo ' + photo + '.jpg' });
+    }
+  });
+  out.sort(function (a, b) {
+    return a.role === b.role ? 0 : a.role === 'model' ? -1 : 1;
+  });
+  return out;
+}
+
+/**
+ * The thread as the requester sees it (§6.1, §11.2), oldest first: requester rows, and desk rows that tick has picked up
+ * (created_at set), that Brian signed in the Sheets UI, and that are ≤ 2,000 chars. Never draft or note rows.
+ */
+function visibleMessages_(n) {
+  const t = openTable_('messages');
+  if (!t) return [];
+  const out = [];
+  t.readRecords().forEach(function (m) {
+    if (Number(m.ticket) !== n || String(m.ticket).trim() === '') return;
+    const author = normalizeStatus_(m.author);
+    const at = cellDate_(m.created_at);
+    if (!at) return;
+    const body = String(m.body);
+    if (author === 'requester') {
+      if (!String(m.sys_msg_id)) return;
+    } else if (author === 'desk') {
+      if (!body || body.length > LIMITS.deskBodyMax) return;
+      if (!sigMatches_(deskSigParts_(m), m.sys_approved_sig)) return;
+    } else {
+      return;
+    }
+    out.push({ id: String(m.sys_msg_id), author: author, body: cleanText_(body), at: isoUtc_(at), t: at.getTime(), i: out.length });
+  });
+  // Oldest first (AC-10); rows with the same time keep their Sheet order.
+  out.sort(function (a, b) {
+    return a.t - b.t || a.i - b.i;
+  });
+  return out.map(function (m) {
+    return { id: m.id, author: m.author, body: m.body, at: m.at };
+  });
+}
+
+// ---------------------------------------------------------------------------------------------- ticket.reply
+
+function actionTicketReply_(req) {
+  // Key first (S1 finding 13): every other error below implies a valid link.
+  const ticket = ticketFromLink_(req.ticket, req.key);
+  if (req.hp !== undefined && req.hp !== null && typeof req.hp !== 'string') throw deskError_('BAD_REQUEST');
+  if (req.hp) throw deskError_('BOT_CHECK');
+  const n = Number(ticket.ticket);
+  const fields = {};
+  const body = typeof req.body === 'string' ? cleanText_(req.body) : null;
+  if (body === null) fields.body = req.body === undefined || req.body === null ? 'required' : 'invalid';
+  else if (!body) fields.body = 'required';
+  else if (body.length > LIMITS.noteMax) fields.body = 'too_long';
+  if (typeof req.clientMsgId !== 'string' || !UUID_.test(req.clientMsgId)) fields.clientMsgId = 'invalid';
+  if (Object.keys(fields).length) throw deskError_('VALIDATION', { fields: fields });
+  const id = req.clientMsgId.toLowerCase();
+
+  const result = withScriptLock_(function () {
+    const t = requireTable_('messages');
+    const records = t.readRecords();
+    const mine = records.filter(function (m) {
+      return Number(m.ticket) === n && normalizeStatus_(m.author) === 'requester';
+    });
+    const existing = mine.filter(function (m) {
+      return String(m.sys_msg_id).toLowerCase() === id;
+    })[0];
+    if (existing) return { message: existing };
+
+    const today = todayLocal_();
+    const tz = Session.getScriptTimeZone();
+    const todayCount = mine.filter(function (m) {
+      const at = cellDate_(m.created_at);
+      return at && Utilities.formatDate(at, tz, 'yyyy-MM-dd') === today;
+    }).length;
+    if (todayCount >= limit_('LIMIT_REPLIES_PER_TICKET_PER_DAY')) throw deskError_('RATE_LIMITED', { scope: 'ticket' });
+    if (dayCounters_().replies >= limit_('LIMIT_REPLIES_PER_DAY')) throw deskError_('RATE_LIMITED', { scope: 'day' });
+
+    const now = new Date();
+    t.append({ ticket: n, author: 'requester', body: body, created_at: now, sys_msg_id: id });
+    bumpDayCounter_('replies', 1);
+    requireTable_('tickets').setCell(ticket._row, 'last_activity_at', now);
+    return { message: { ticket: n, author: 'requester', body: body, created_at: now, sys_msg_id: id } };
+  });
+  const m = result.message;
+  return {
+    message: { id: String(m.sys_msg_id), author: 'requester', body: cleanText_(m.body), at: isoUtc_(cellDate_(m.created_at) || new Date()) },
+  };
 }
 
 // ---------------------------------------------------------------------------------------------- helpers
