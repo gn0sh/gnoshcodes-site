@@ -311,7 +311,7 @@ repeat returns the existing message). `scope:"ticket"` = more than 10 replies on
 | `GATE_CLOSED` | PIN unset, short or weak, or `DESK_OPEN=false` | "The desk is closed right now" |
 | `SESSION_INVALID` / `SESSION_EXPIRED` | bad signature, PIN changed, or past `expiresAt` | ask for the PIN again, keep form, resume |
 | `SESSION_USED` | session already made a ticket (only `upload.*`) | ask for the PIN again |
-| `VALIDATION` | `fields: { "<name>": "<reason code>" }` (reasons: `required too_long invalid out_of_range`) | mark fields |
+| `VALIDATION` | `fields: { "<name>": "<reason code>" }` (reasons: `required too_long invalid out_of_range`; too many uploads use field keys `model` and `photos`) | mark fields |
 | `FILE_TYPE` / `FILE_TOO_BIG` | per §8 | message on that file |
 | `UPLOAD_NOT_FOUND` / `UPLOAD_FAILED` | | restart that file from `upload.start` |
 | `UPLOAD_OFFSET` | `expectedOffset` | continue from it |
