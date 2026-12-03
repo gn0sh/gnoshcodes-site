@@ -21,7 +21,7 @@ All data was made up (example.com / example.org / example.net addresses, names l
 - side.cjs: waiting shows "Waiting on you"; cancelled shows "Closed ... request is closed". Done +59 days still opens. Done +60 days shows "not found" after the daily run (PURGED logged). Reopening (queued) brings it back with "files removed".
 - bad.cjs: 12 bad fragments give the same h1, text and title "Ticket not found". The fragments were none, `#`, number only, wrong key, key one char off, unknown number, short key, `<script>`, a key of 500+ chars, upper-cased key, the key on a different number, and a trailing dot.
 - kb.cjs and focus.cjs (1280x900 dark, keyboard only): the skip link, PIN and Enter work. The tab order through the form follows the page order with a focus ring on every stop; the date field segments have no ring on the last one (browser native). Arrow keys move the radios, Space works on swatches (and clears "Any"), and Enter submits. Dark theme: data-theme=dark, body rgb(15,31,61) on rgb(245,235,212).
-- Privacy: `scripts/publish-pages.sh --out` builds 39 files. Only desk-i216781j4t/{index,ticket}.html name the desk, and both carry noindex. No apps-script/, docs/ or sitemap is in the build, and robots.txt is `Allow: /`, unchanged. The current origin/gh-pages has no desk mention. The Sheet tabs, the log and the dev log hold no PIN, session or requester email; the only exception is the dev banner, which shows the fake PIN by design.
+- Privacy: `scripts/publish-pages.sh --out` builds 39 files. Only <desk>/{index,ticket}.html name the desk, and both carry noindex. No apps-script/, docs/ or sitemap is in the build, and robots.txt is `Allow: /`, unchanged. The current origin/gh-pages has no desk mention. The Sheet tabs, the log and the dev log hold no PIN, session or requester email; the only exception is the dev banner, which shows the fake PIN by design.
 
 ## AC table
 | AC | Evidence | Result |
@@ -52,7 +52,7 @@ All data was made up (example.com / example.org / example.net addresses, names l
    - Steps: use the keyboard only. On the ticket page, Tab to "Send reply" or "Refresh" and press Enter. On the form, press Enter on "Send".
    - Expected: focus stays on the control, or moves to the result or status (WCAG 2.4.3).
    - Actual: `document.activeElement` is BODY afterwards, so the user must tab from the top again.
-   - Cause: the pressed button is disabled while busy (`desk-i216781j4t/js/ticket.js:294,342`, `js/form.js:337,357`).
+   - Cause: the pressed button is disabled while busy (`<desk>/js/ticket.js:294,342`, `js/form.js:337,357`).
    - Evidence: focus.cjs printed "after refresh focus BODY" and "after reply focus BODY"; kb.cjs printed "after early submit ... focus BODY".
 2. **print-desk-docs/readme-matches-mail** (minor, technical-writer)
    - Where: `apps-script/print-desk/README.md:85` says ready_note and filament_cost "show on the ticket page and in the ready email".

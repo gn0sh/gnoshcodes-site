@@ -49,7 +49,7 @@ Form
   bytes don't match its type (STL ASCII/binary, 3MF zip, STEP `ISO-10303-21;`), with `FILE_TYPE` / `FILE_TOO_BIG`.
 - **AC-7** A filled honeypot field, or a submit less than 15 seconds after the PIN was accepted, is refused
   (`BOT_CHECK`). The form keeps what the person typed so a real person can retry.
-- **AC-8** One session can submit one ticket (`SESSION_USED` after). Daily caps return `RATE_LIMITED`: 15 tickets,
+- **AC-8** One session can submit one ticket: a repeat `submit` returns that same ticket again (no second ticket), and uploads after it get `SESSION_USED`. Daily caps return `RATE_LIMITED`: 15 tickets,
   1 ticket per email address, 100 MB of uploaded bytes (counted as they arrive), 100 replies, 10 replies per ticket.
   Uploads also pause when Brian's Drive has under 2 GB free (text-only requests still work).
 Ticket

@@ -82,7 +82,7 @@ never rename or delete a column header.
 1. **Change a status:** pick it from the `status` dropdown. The requester gets one email when it becomes
    **printing** and one when it becomes **ready** (never twice). Other statuses send nothing.
 2. **Pickup note and cost:** type them in `ready_note` (up to 500 characters) and `filament_cost` (up to 80, e.g.
-   `$1.40 (45 g PETG)`). They show on the ticket page and in the ready email.
+   `$1.40 (45 g PETG)`). Both show on the ticket page; the ready email carries only the pickup note.
 3. **Reply to the requester:** in the `messages` tab, add a row: the ticket number, author `desk`, your text in
    `body` (up to 2,000 characters). It goes out within about 5 minutes, or at once with **Print desk > Send emails
    now** (or run `sendNow` in the Apps Script editor if that menu isn't there).
