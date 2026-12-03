@@ -10,13 +10,14 @@ again and clicks **Close** on the PIN window.
 | Command (in `apps-script/print-desk`) | What it does |
 |---|---|
 | `npm run setup:bundle` | Builds `out/print-desk-setup/` (gitignored): the .cmd (CRLF), the .mjs, `Code.gs`, `appsscript.json`, `clasp-lock/`, `CHECKSUMS.txt` |
-| `npm run setup:check` | `--check`: shows what it found and every checksum, installs (or reuses) the locked clasp and runs `clasp --version`. Changes nothing but the clasp cache. Run this on Brian's PC before handing over |
+| `npm run setup:check` | `--check`: shows what it found and every checksum, installs the locked clasp (`npm ci`) and runs `clasp --version`; reports leftover sign-in folders without touching them. Changes nothing but the clasp cache. Run this on Brian's PC before handing over |
 | `npm test` | Includes `test/setup-script.test.mjs` (fake clasp and fake npm, no network) |
 
 - **Pinned clasp.** `clasp-lock/package-lock.json` pins clasp and its whole tree (296 packages, all with integrity
-  hashes, none with install scripts). The script runs `npm ci --ignore-scripts --no-audit --no-fund` into
-  `%LOCALAPPDATA%\gnoshcodes\clasp-3.4.1` (Linux/macOS: `~/.cache/gnoshcodes/clasp-3.4.1`) and reuses it while the
-  hash of the lock files matches. clasp is run as `node <clasp bin>`; there is no `npx` and no PATH lookup.
+  hashes, none with install scripts). Every run does `npm ci --ignore-scripts --prefer-offline --no-audit --no-fund`
+  (npm re-checks every package's integrity; an existing tree is never trusted) in place in
+  `%LOCALAPPDATA%\gnoshcodes\clasp-3.4.1-<lock hash8>` (Linux/macOS: `~/.cache/gnoshcodes/...`). Folders for other
+  hashes or older layouts are removed first, ignoring failures; nothing is renamed. clasp is run as `node <clasp bin>`; there is no `npx` and no PATH lookup.
   To change the version: edit `clasp-lock/package.json` and `CLASP_VERSION`, run
   `npm install --package-lock-only --ignore-scripts` in `clasp-lock/`, and get a security review.
 - Local project folder: `%USERPROFILE%\OneDrive\Documents\App Development\print-desk-google` (`.clasp.json`, `src/`,
@@ -27,8 +28,11 @@ again and clicks **Close** on the PIN window.
   `authFolderDeleted: false` means the sign-out didn't finish; the script then tells Brian to remove clasp at
   https://myaccount.google.com/permissions.
 - The clasp sign-in is kept only in a fresh temp folder passed with `-A` (clasp 3.4.1 uses `~/.clasprc.json` only
-  when `-A` is absent). At the end, or on Ctrl+C or a closed window, clasp is stopped, the token is revoked and the
-  folder deleted. Revoking ends clasp's grant on the whole Google account.
+  when `-A` is absent). On every exit (success, error, Ctrl+C, closed window) clasp is stopped, the tokens are read
+  into memory, the folder is deleted first, and then the tokens are revoked (an interrupt finishes within 3 s). A
+  `print-desk-auth-*` folder a crashed run left behind is deleted and revoked at the next start (`--check` only
+  reports it). An interrupt after a good deploy keeps `ok: true`. Revoking ends clasp's grant on the whole Google
+  account.
 - An update keeps the deployment id (`create-deployment -i`), so the `/exec` address stays the same.
 - The .cmd works from `%TEMP%` with `NoDefaultCurrentDirectoryInExePath=1`, so a stray `node.exe` in the download
   folder is never run.

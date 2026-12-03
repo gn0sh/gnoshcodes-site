@@ -23,6 +23,9 @@ const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest
 const CODE_SHA = sha(path.join(ROOT, "dist", "Code.gs"));
 const MANIFEST_SHA = sha(path.join(ROOT, "appsscript.json"));
 const LOCK_SHA = sha(path.join(ROOT, "setup", "clasp-lock", "package-lock.json"));
+const LOCK_HASH8 = crypto.createHash("sha256").update(Buffer.concat([
+  fs.readFileSync(path.join(ROOT, "setup", "clasp-lock", "package.json")), Buffer.from("\0"),
+  fs.readFileSync(path.join(ROOT, "setup", "clasp-lock", "package-lock.json"))])).digest("hex").slice(0, 8);
 
 const TEMP_ROOTS = [];
 after(() => { for (const r of TEMP_ROOTS) fs.rmSync(r, { recursive: true, force: true }); });
@@ -33,7 +36,7 @@ function ctx() {
   const tmp = path.join(root, "tmp");
   fs.mkdirSync(tmp);
   return { root, tmp, stateDir: path.join(root, "state"), resultFile: path.join(root, "cleanup", "result.json"),
-    log: path.join(root, "clasp.log"), npmLog: path.join(root, "npm.log"), cache: path.join(root, "cache", "clasp-3.4.1") };
+    log: path.join(root, "clasp.log"), npmLog: path.join(root, "npm.log"), cache: path.join(root, "cache") };
 }
 function envFor(c, extra = {}) {
   const e = { ...process.env, PD_CLASP: FAKE, PD_STATE_DIR: c.stateDir, PD_RESULT_FILE: c.resultFile,
@@ -397,31 +400,33 @@ test("--check with a test clasp looks around, prints checksums and writes nothin
   assert.deepEqual(fs.readdirSync(c.tmp), []);
 });
 
-test("--check installs the locked clasp with npm ci --ignore-scripts, then reuses it while the lock matches", () => {
+test("--check runs npm ci --ignore-scripts --prefer-offline every time, in place, in a folder named by the lock hash", () => {
   const c = ctx();
   const env = { PD_CLASP: undefined, PD_NPM_CLI: FAKE_NPM };
+  const installDir = path.join(c.cache, `clasp-3.4.1-${LOCK_HASH8}`);
+  // Leftovers from older layouts and other lock hashes are removed; unrelated folders stay.
+  for (const d of ["clasp-3.4.1", "clasp-3.4.1.new-1234", "clasp-3.4.1-deadbeef", "unrelated"]) fs.mkdirSync(path.join(c.cache, d), { recursive: true });
   const r1 = run(c, { args: ["--check"], input: "", env });
   assert.equal(r1.code, 0, r1.out + r1.err);
   assert.ok(r1.out.includes(`clasp lock file      SHA-256 ${LOCK_SHA}`));
-  assert.match(r1.out, /clasp installed in .*pinned by clasp-lock/);
+  assert.match(r1.out, /clasp ready in .*npm ci checked it against clasp-lock/);
   assert.match(r1.out, /clasp 3\.4\.1 \(OK\)/);
   const n1 = npmCalls(c);
   assert.equal(n1.length, 1);
-  for (const a of ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]) assert.ok(n1[0].argv.includes(a), a);
-  assert.ok(n1[0].cwd.startsWith(c.cache + ".new-"), "installs into a fresh folder, then moves it into place");
-  assert.ok(fs.existsSync(path.join(c.cache, ".print-desk-lock-sha256")));
-  assert.deepEqual(fs.readdirSync(path.dirname(c.cache)), ["clasp-3.4.1"]);
+  for (const a of ["ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"]) assert.ok(n1[0].argv.includes(a), a);
+  assert.equal(n1[0].cwd, installDir, "installs in place; nothing is renamed");
+  assert.deepEqual(fs.readdirSync(c.cache).sort(), [`clasp-3.4.1-${LOCK_HASH8}`, "unrelated"]);
   assert.ok(!fs.existsSync(c.stateDir));
 
+  // A tampered tree is not trusted: the next run runs npm ci again, which replaces it.
+  const bin = path.join(installDir, "node_modules", "@google", "clasp", "build", "src", "index.js");
+  fs.writeFileSync(bin, "console.log('tampered');\n");
+  fs.writeFileSync(path.join(installDir, ".npmrc"), "registry=http://127.0.0.1:9/\n");
   const r2 = run(c, { args: ["--check"], input: "", env });
   assert.equal(r2.code, 0, r2.out + r2.err);
-  assert.match(r2.out, /clasp already installed in/);
-  assert.equal(npmCalls(c).length, 1, "reused");
-
-  fs.writeFileSync(path.join(c.cache, ".print-desk-lock-sha256"), "stale\n");
-  const r3 = run(c, { args: ["--check"], input: "", env });
-  assert.equal(r3.code, 0, r3.out + r3.err);
-  assert.equal(npmCalls(c).length, 2, "reinstalled when the lock hash differs");
+  assert.equal(npmCalls(c).length, 2, "npm ci on every run");
+  assert.equal(sha(bin), sha(FAKE), "tampered file replaced");
+  assert.ok(!fs.existsSync(path.join(installDir, ".npmrc")), "a planted .npmrc in the install folder is removed");
 });
 
 test("a failed locked install fails the run at clasp-install, before sign-in", () => {
@@ -430,8 +435,140 @@ test("a failed locked install fails the run at clasp-install, before sign-in", (
   assert.equal(r.code, 1);
   assert.deepEqual(calls(c), []);
   assert.equal(readJson(c.resultFile).step, "clasp-install");
-  assert.ok(!fs.existsSync(c.cache));
-  assert.deepEqual(fs.readdirSync(path.dirname(c.cache)), []);
+});
+
+// ---- secrets/token invariant: deleted first, revoked from memory, leftovers swept, Brian told ----
+
+function plantLeftover(c, name, { pid } = {}) {
+  const d = path.join(c.tmp, `print-desk-auth-${name}`);
+  fs.mkdirSync(d);
+  const refresh = `1//LEFTOVER-refresh-${name}-0123456789`;
+  fs.writeFileSync(path.join(d, ".clasprc.json"), JSON.stringify({ tokens: { default: {
+    access_token: `ya29.LEFTOVER-access-${name}-0123456789`, refresh_token: refresh } } }));
+  if (pid) fs.writeFileSync(path.join(d, "owner.json"), JSON.stringify({ pid }));
+  return { dir: d, refresh };
+}
+
+test("startup: a sign-in folder left by an earlier run is deleted, then its token revoked, with one line", async () => {
+  const c = ctx();
+  const old = plantLeftover(c, "OLD1");
+  const live = plantLeftover(c, "LIVE", { pid: process.pid }); // the test runner is alive: still in use
+  const seen = [];
+  await withServer(async (req, res) => {
+    const body = new URLSearchParams(await readBody(req));
+    seen.push({ token: body.get("token"), oldExists: fs.existsSync(old.dir) });
+    res.writeHead(200); res.end("{}");
+  }, async (base) => {
+    const r = await runInteractive(c, { env: { PD_SKIP_REVOKE: undefined, PD_REVOKE_URL: `${base}/revoke` } });
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.ok(!fs.existsSync(old.dir), "leftover deleted");
+    assert.ok(fs.existsSync(live.dir), "a folder whose run is alive is left alone");
+    assert.deepEqual(seen[0], { token: old.refresh, oldExists: false }, "deleted before the revoke");
+    assert.ok(!seen.some((s) => s.token.includes("LIVE")));
+    assert.match(r.out, /Found 1 sign-in folder\(s\) left by an earlier run: deleted them and signed them out\./);
+    assert.ok(!r.out.includes("LEFTOVER-"), "leftover tokens never printed");
+    assert.equal(readJson(c.resultFile).leftoverAuthFolders, 1);
+  });
+  fs.rmSync(live.dir, { recursive: true, force: true });
+});
+
+test("startup: a leftover whose revoke fails tells Brian to remove clasp", async () => {
+  const c = ctx();
+  plantLeftover(c, "OLD2");
+  await withServer((req, res) => { res.writeHead(400); res.end("{}"); }, async (base) => {
+    const r = await runInteractive(c, { env: { PD_SKIP_REVOKE: undefined, PD_REVOKE_URL: `${base}/revoke` } });
+    assert.match(r.out, /signing them out was not confirmed/);
+    assert.match(r.out, /To finish: remove clasp at https:\/\/myaccount\.google\.com\/permissions/);
+    assert.equal(readJson(c.resultFile).leftoverRevokeUnconfirmed, 1);
+  });
+});
+
+test("--check only reports leftover sign-in folders: no delete, no revoke", async () => {
+  const c = ctx();
+  const old = plantLeftover(c, "OLD3");
+  let hits = 0;
+  await withServer((req, res) => { hits += 1; res.writeHead(200); res.end("{}"); }, async (base) => {
+    const r = await runInteractive(c, { args: ["--check"], env: { PD_SKIP_REVOKE: undefined, PD_REVOKE_URL: `${base}/revoke` } });
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.match(r.out, /Found 1 sign-in folder\(s\) left by an earlier run; the next setup run signs them out and deletes them\./);
+    assert.ok(fs.existsSync(old.dir));
+    assert.equal(hits, 0);
+  });
+});
+
+test("success path: the auth folder is gone before the revoke request is sent", async () => {
+  const c = ctx();
+  const seen = [];
+  await withServer(async (req, res) => {
+    await readBody(req);
+    seen.push(fs.readdirSync(c.tmp).filter((n) => n.startsWith("print-desk-auth-")).length);
+    res.writeHead(200); res.end("{}");
+  }, async (base) => {
+    const r = await runInteractive(c, { env: { PD_SKIP_REVOKE: undefined, PD_REVOKE_URL: `${base}/revoke` } });
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.deepEqual(seen, [0]);
+    assert.equal(readJson(c.resultFile).revoked, true);
+  });
+});
+
+test("interrupt: deletes the folder first, revokes from memory, exits within 3 s even if the revoke hangs, starts no new clasp", { skip: process.platform === "win32" }, async () => {
+  const c = ctx();
+  const seen = [];
+  let sentAt = 0;
+  await withServer(async (req) => {
+    await readBody(req);
+    seen.push(fs.readdirSync(c.tmp).filter((n) => n.startsWith("print-desk-auth-")).length);
+    // never answer: the revoke can't be confirmed
+  }, async (base) => {
+    const r = await runInteractive(c, {
+      // push "finishes fine" at the moment it is stopped, so without the guard the run would go on to deploy.
+      env: { PD_SKIP_REVOKE: undefined, PD_REVOKE_URL: `${base}/revoke`, FAKE_HANG_AT: "push", FAKE_TERM_OK: "1" },
+      onOut: (out, child) => {
+        if (!sentAt && /Uploading the Print Desk code/.test(out)) {
+          sentAt = -1;
+          setTimeout(() => { sentAt = Date.now(); child.kill("SIGTERM"); }, 300);
+        }
+      },
+    });
+    const took = Date.now() - sentAt;
+    assert.equal(r.code, 130, r.out + r.err);
+    assert.ok(took < 3000, `exited after ${took} ms`);
+    assert.ok(seen.length >= 1 && seen.every((n) => n === 0), "auth folder deleted before any revoke request");
+    assert.deepEqual(calls(c).map((x) => x.cmd), ["login", "create-script", "push"], "no clasp started after the signal");
+    assert.deepEqual(fs.readdirSync(c.tmp), []);
+    assert.match(r.out, /Couldn't confirm this computer is signed out of Google\. To finish: remove clasp at https:\/\/myaccount\.google\.com\/permissions/);
+    const res = readJson(c.resultFile);
+    assert.equal(res.ok, false);
+    assert.equal(res.step, "interrupted");
+    assert.equal(res.revoked, false);
+    assert.equal(res.authFolderDeleted, true);
+    assertNoTokens(r.out, r.err, JSON.stringify(res));
+  });
+});
+
+test("interrupt after a successful deploy keeps ok:true and the web address, and records the revoke status", { skip: process.platform === "win32" }, async () => {
+  const c = ctx();
+  let sent = false;
+  await withServer(async (req) => { await readBody(req); /* hang: still revoking when stopped */ }, async (base) => {
+    const r = await runInteractive(c, {
+      env: { PD_SKIP_REVOKE: undefined, PD_REVOKE_URL: `${base}/revoke` },
+      onOut: (out, child) => {
+        if (!sent && /Signing this computer out of Google and finishing/.test(out)) {
+          sent = true;
+          setTimeout(() => child.kill("SIGTERM"), 300);
+        }
+      },
+    });
+    assert.equal(r.code, 130, r.out + r.err);
+    const res = readJson(c.resultFile);
+    assert.equal(res.ok, true);
+    assert.equal(res.interrupted, true);
+    assert.equal(res.execUrl, `https://script.google.com/macros/s/${FAKE_DEPLOYMENT_ID}/exec`);
+    assert.equal(res.revoked, false);
+    assert.ok(!("step" in res));
+    assert.match(r.out, /remove clasp at https:\/\/myaccount\.google\.com\/permissions/);
+    assert.deepEqual(fs.readdirSync(c.tmp), []);
+  });
 });
 
 test("closing stdin at the first prompt stops before any change", () => {
@@ -451,7 +588,8 @@ test("the .cmd works from %TEMP%, refuses the current folder for programs and ch
   const idx = (re) => lines.findIndex((l) => re.test(l));
   assert.ok(idx(/^set "NoDefaultCurrentDirectoryInExePath=1"$/) >= 0);
   assert.ok(idx(/^cd \/d "%TEMP%"$/) >= 0);
-  assert.ok(idx(/^cd \/d "%TEMP%"$/) < idx(/where node/), "leaves the download folder before looking for node");
+  assert.ok(idx(/^cd \/d "%TEMP%"$/) < idx(/where \$PATH:node\.exe/), "leaves the download folder before looking for node");
+  assert.ok(!/where node\b/.test(cmd), "where searches PATH only, never the current folder");
   assert.ok(idx(/^set "SETUP_JS=%~dp0setup-print-desk\.mjs"$/) >= 0);
   assert.ok(idx(/^if exist "%SETUP_JS%" goto findnode$/) >= 0);
   assert.match(cmd, /Keep all the Print Desk setup files together in one folder/);

@@ -18,7 +18,7 @@ exit /b 1
 set "NODE_EXE=%ProgramFiles%\nodejs\node.exe"
 if exist "%NODE_EXE%" goto run
 set "NODE_EXE="
-for /f "delims=" %%N in ('where node 2^>nul') do if not defined NODE_EXE set "NODE_EXE=%%N"
+for /f "delims=" %%N in ('where $PATH:node.exe 2^>nul') do if not defined NODE_EXE set "NODE_EXE=%%N"
 if defined NODE_EXE goto run
 echo Node.js was not found on this computer, so the setup can't run.
 echo Install the LTS version from https://nodejs.org, then double-click this file again.

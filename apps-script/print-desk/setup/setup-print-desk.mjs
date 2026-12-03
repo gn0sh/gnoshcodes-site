@@ -7,14 +7,15 @@
 //                                       Writes nothing except the clasp install cache.
 //
 // Node 20+, no npm dependencies of its own. clasp 3.4.1 and its whole dependency tree are pinned by
-// clasp-lock/package-lock.json (integrity hashes) and installed with `npm ci --ignore-scripts` into a per-user
-// cache folder (%LOCALAPPDATA%\gnoshcodes\clasp-3.4.1), reused while the lock files' hash matches.
+// clasp-lock/package-lock.json (integrity hashes) and installed on every run with
+// `npm ci --ignore-scripts --prefer-offline` into %LOCALAPPDATA%\gnoshcodes\clasp-3.4.1-<lock hash8>.
 // The clasp sign-in lives only in a fresh temp folder (passed with -A, so ~/.clasprc.json is never used); it is
-// revoked and deleted when the run ends. This script never asks for, reads or writes the desk PIN.
+// deleted and then revoked when the run ends, and leftovers of a crashed run are cleaned at the next start.
+// This script never asks for, reads or writes the desk PIN.
 //
 // Environment overrides (for tests and the team; Brian needs none of them):
 //   PD_CLASP               path to a clasp stand-in (.js/.mjs runs with this node; skips the locked install)
-//   PD_CLASP_CACHE         the clasp install folder (default %LOCALAPPDATA%\gnoshcodes\clasp-3.4.1)
+//   PD_CLASP_CACHE         folder for clasp installs (default %LOCALAPPDATA%\gnoshcodes; one clasp-3.4.1-<hash8> per lock)
 //   PD_NPM_CLI             path to npm-cli.js (default: the npm that ships next to this node)
 //   PD_STATE_DIR           the local project folder (default: OneDrive\Documents\App Development\print-desk-google)
 //   PD_RESULT_FILE         the result file for the team (default: OneDrive\Desktop\cleanup\print-desk-setup-result.json)
@@ -140,13 +141,15 @@ function defaultResultFile() {
   const desktop = od ? path.join(od, "Desktop") : path.join(os.homedir(), "Desktop");
   return path.join(desktop, "cleanup", "print-desk-setup-result.json");
 }
-function claspCacheDir() {
+/** The folder that holds clasp installs (one sub-folder per lock hash). */
+function claspCacheBase() {
   if (env.PD_CLASP_CACHE) return path.resolve(env.PD_CLASP_CACHE);
   const base = isWin
     ? (env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"))
     : (env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"));
-  return path.join(base, "gnoshcodes", `clasp-${CLASP_VERSION}`);
+  return path.join(base, "gnoshcodes");
 }
+const claspInstallName = (lock) => `clasp-${CLASP_VERSION}-${lock.hash.slice(0, 8)}`;
 function findPayload() {
   const candidates = [
     { where: "next to this file", code: path.join(HERE, "Code.gs"), manifest: path.join(HERE, "appsscript.json") },
@@ -194,6 +197,7 @@ function readExisting(stateDir) {
 
 // ---------- child processes (always node by absolute path, never a PATH lookup) ----------
 let currentChild = null;
+let aborting = false; // set by the signal handler; no new child starts after it
 function childEnv() {
   const e = { ...env, npm_config_loglevel: "error", npm_config_update_notifier: "false",
     npm_config_fund: "false", npm_config_audit: "false", NO_UPDATE_NOTIFIER: "1" };
@@ -201,6 +205,8 @@ function childEnv() {
   return e;
 }
 function runNode(args, { cwd, stream = false } = {}) {
+  // Once the run is being stopped, start nothing new (a child finishing just then must not lead to another).
+  if (aborting) return Promise.resolve({ code: 130, stdout: "", stderr: "Stopped." });
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -254,7 +260,12 @@ function claspBin(dir) {
   return bin.startsWith(pkgDir + path.sep) && isFile(bin) ? bin : null;
 }
 let launcher = null;
-/** Installs (or reuses) the locked clasp; returns how to run it. */
+/**
+ * Installs the locked clasp and returns how to run it. npm ci runs on every run (an existing tree is never trusted;
+ * npm re-checks every package against the lock's integrity hashes), offline from npm's cache when it can. Each lock
+ * hash gets its own folder, used in place (no rename, which OneDrive/antivirus locks can break); folders of other
+ * hashes or older layouts are removed first, ignoring failures.
+ */
 async function ensureClasp() {
   if (launcher) return launcher;
   if (env.PD_CLASP) {
@@ -266,31 +277,25 @@ async function ensureClasp() {
     throw new StepError("clasp-install", `Can't find the clasp-lock folder next to this file (${LOCK_DIR}). ` +
       "Keep all the Print Desk setup files together in one folder.");
   }
-  const dir = claspCacheDir();
-  const marker = path.join(dir, ".print-desk-lock-sha256");
-  const reuse = claspBin(dir);
-  if (reuse && isFile(marker) && fs.readFileSync(marker, "utf8").trim() === lock.hash) {
-    launcher = { pre: [reuse], note: `already installed in ${dir}` };
-    return launcher;
-  }
   const npm = npmCli();
   if (!npm) throw new StepError("clasp-install", "Node's npm is missing on this computer. Reinstall Node (LTS) from nodejs.org.");
-  const work = `${dir}.new-${process.pid}`;
-  fs.rmSync(work, RM_OPTS);
-  fs.mkdirSync(work, { recursive: true });
-  fs.writeFileSync(path.join(work, "package.json"), lock.pkgBuf);
-  fs.writeFileSync(path.join(work, "package-lock.json"), lock.lockBuf);
+  const base = claspCacheBase();
+  const name = claspInstallName(lock);
+  const dir = path.join(base, name);
+  fs.mkdirSync(dir, { recursive: true });
+  try {
+    for (const e of fs.readdirSync(base)) {
+      if (e !== name && /^clasp-/.test(e)) { try { fs.rmSync(path.join(base, e), RM_OPTS); } catch { /* next run tries again */ } }
+    }
+  } catch { /* cleanup is optional */ }
+  fs.rmSync(path.join(dir, ".npmrc"), { force: true }); // only the user's own npm settings apply
+  fs.writeFileSync(path.join(dir, "package.json"), lock.pkgBuf);
+  fs.writeFileSync(path.join(dir, "package-lock.json"), lock.lockBuf);
   // npm ci installs exactly the lock file's tree and checks every package's integrity hash; no install scripts run.
-  const r = await runNode([npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: work });
-  const bin = r.code === 0 ? claspBin(work) : null;
-  if (!bin) {
-    fs.rmSync(work, RM_OPTS);
-    throw new StepError("clasp-install", tail(`${r.stdout}\n${r.stderr}`) || "Installing clasp failed.");
-  }
-  fs.writeFileSync(path.join(work, ".print-desk-lock-sha256"), lock.hash + "\n");
-  fs.rmSync(dir, RM_OPTS);
-  renameWithRetry(work, dir);
-  launcher = { pre: [claspBin(dir)], note: `installed in ${dir} (pinned by clasp-lock/package-lock.json)` };
+  const r = await runNode([npm, "ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: dir });
+  const bin = r.code === 0 ? claspBin(dir) : null;
+  if (!bin) throw new StepError("clasp-install", tail(`${r.stdout}\n${r.stderr}`) || "Installing clasp failed.");
+  launcher = { pre: [bin], note: `ready in ${dir} (npm ci checked it against clasp-lock/package-lock.json)` };
   return launcher;
 }
 async function runClasp(args, opts) {
@@ -337,8 +342,20 @@ function writeResult() {
 }
 
 // ---------- auth temp folder, token revoke ----------
+// Invariant (secrets/token family): the clasp token is on disk only while clasp needs it. On every exit path
+// (success, error, Ctrl+C, window closed, kill) the auth folder is deleted first and revocation is attempted from
+// memory; a folder a past run left behind is revoked and deleted at the next start; Brian is told plainly whenever
+// a revoke could not be confirmed.
+// Note: revoking ends clasp's whole grant on this Google account, so any other clasp login on the account
+// (another PC or tool) also has to sign in again. That is fine for Brian, who uses clasp only through this.
+const AUTH_PREFIX = "print-desk-auth-";
+const RM_FAST = { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }; // about 0.6 s at most
 let authDir = null;
+let liveTokens = []; // in memory until revoked
+let signOutWarned = false;
 const authFileOf = (dir) => path.join(dir, ".clasprc.json");
+const isRefresh = (t) => t.startsWith("1//");
+const refreshFirst = (list) => [...list.filter(isRefresh), ...list.filter((t) => !isRefresh(t))];
 function readTokens(file) {
   const found = [];
   const walk = (v) => {
@@ -352,62 +369,127 @@ function readTokens(file) {
   // Refresh token first: revoking it ends the whole grant (and its access tokens).
   return found.sort((p, q) => (p.k === q.k ? 0 : p.k === "refresh_token" ? -1 : 1)).map((t) => t.x);
 }
-function registerSecrets() {
-  if (authDir) for (const t of readTokens(authFileOf(authDir))) secrets.add(t);
+function keepTokens(tokens) {
+  for (const t of tokens) { secrets.add(t); if (!liveTokens.includes(t)) liveTokens.push(t); }
+  liveTokens = refreshFirst(liveTokens);
 }
 const revokeUrl = () => (env.PD_REVOKE_URL && LOCAL_TEST_URL_RE.test(env.PD_REVOKE_URL) ? env.PD_REVOKE_URL : REVOKE_URL);
-/**
- * Revokes the clasp sign-in and deletes the temp folder. Records result.revoked (true / false / "skipped" /
- * null when there was no token) and result.authFolderDeleted.
- * Note: revoking ends clasp's whole grant on this Google account, so any other clasp login on the account
- * (another PC or tool) also has to sign in again. That is fine for Brian, who uses clasp only through this.
- */
-async function signOutAndClean({ timeoutMs = 10000 } = {}) {
-  if (!authDir) return;
-  const dir = authDir;
-  authDir = null;
-  let revoked = null;
-  try {
-    const tokens = readTokens(authFileOf(dir));
-    if (tokens.length && env.PD_SKIP_REVOKE === "1") revoked = "skipped";
-    else if (tokens.length) {
-      revoked = false;
-      for (const token of tokens) {
-        try {
-          const res = await fetch(revokeUrl(), {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body: new URLSearchParams({ token }).toString(),
-            signal: AbortSignal.timeout(timeoutMs),
-          });
-          if (res.ok) { revoked = true; break; }
-        } catch { /* try the next token; reported below */ }
-      }
-    }
-  } finally {
-    try { fs.rmSync(dir, RM_OPTS); } catch { /* reported below */ }
+/** Revokes from memory within one overall deadline: true / false (not confirmed) / "skipped" / null (no token). */
+async function revokeTokens(tokens, totalMs) {
+  if (!tokens.length) return null;
+  if (env.PD_SKIP_REVOKE === "1") return "skipped";
+  const signal = AbortSignal.timeout(totalMs);
+  for (const token of tokens) {
+    try {
+      const res = await fetch(revokeUrl(), {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token }).toString(),
+        signal,
+      });
+      if (res.ok) return true;
+    } catch { /* next token, or out of time */ }
   }
-  const deleted = !fs.existsSync(dir);
-  result.revoked = revoked;
-  result.authFolderDeleted = deleted;
-  if (revoked === false || !deleted) {
-    say(`Couldn't fully sign this computer out of Google. To finish: remove clasp at ${PERMISSIONS_URL}` +
-      (deleted ? "" : ` and delete the folder ${dir}`));
+  return false;
+}
+function warnSignOut(extra = "") {
+  if (signOutWarned) return;
+  signOutWarned = true;
+  say(`Couldn't confirm this computer is signed out of Google. To finish: remove clasp at ${PERMISSIONS_URL}${extra}`);
+}
+/**
+ * Reads the tokens into memory, deletes the auth folder FIRST, then revokes from memory. Records result.revoked
+ * (false while the revoke is in flight, so an interrupt mid-revoke reports "not confirmed") and
+ * result.authFolderDeleted. Safe to run twice at once (finish + interrupt): a confirmed revoke is never downgraded.
+ */
+async function signOutAndClean({ totalMs = 10000, fast = false } = {}) {
+  if (authDir) {
+    const dir = authDir;
+    authDir = null;
+    keepTokens(readTokens(authFileOf(dir)));
+    try { fs.rmSync(dir, fast ? RM_FAST : RM_OPTS); } catch { /* checked below */ }
+    result.authFolderDeleted = !fs.existsSync(dir);
+    if (!result.authFolderDeleted) warnSignOut(` and delete the folder ${dir}`);
+  }
+  if (!liveTokens.length) {
+    if (!("revoked" in result)) result.revoked = null;
+    return;
+  }
+  const tokens = [...liveTokens];
+  if (result.revoked !== true) result.revoked = env.PD_SKIP_REVOKE === "1" ? "skipped" : false;
+  const r = await revokeTokens(tokens, totalMs);
+  // One finished attempt per token (an interrupt meanwhile still retries them: they stay listed until here).
+  liveTokens = liveTokens.filter((t) => !tokens.includes(t));
+  if (r === true || r === "skipped") {
+    if (result.revoked !== true) result.revoked = r;
+  } else if (result.revoked !== true) {
+    warnSignOut();
+  }
+}
+/** A folder is still in use when the run that made it is alive (and it is under a day old: pids get reused). */
+function authFolderInUse(dir) {
+  const pid = Number(readJson(path.join(dir, "owner.json"))?.pid);
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try { if (Date.now() - fs.statSync(dir).mtimeMs > 24 * 3600 * 1000) return false; } catch { return false; }
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; }
+}
+/** Sign-in folders an earlier run left in the temp folder (crash, kill, power cut). --check only reports them. */
+async function sweepLeftoverAuth({ reportOnly }) {
+  let dirs = [];
+  try {
+    dirs = fs.readdirSync(os.tmpdir(), { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !d.isSymbolicLink() && d.name.startsWith(AUTH_PREFIX))
+      .map((d) => path.join(os.tmpdir(), d.name))
+      .filter((d) => !authFolderInUse(d));
+  } catch { return; }
+  if (!dirs.length) return;
+  result.leftoverAuthFolders = dirs.length;
+  if (reportOnly) {
+    say(`  Found ${dirs.length} sign-in folder(s) left by an earlier run; the next setup run signs them out and deletes them.`);
+    return;
+  }
+  const tokens = [];
+  let allDeleted = true;
+  for (const d of dirs) {
+    for (const t of readTokens(authFileOf(d))) { secrets.add(t); if (!tokens.includes(t)) tokens.push(t); }
+    try { fs.rmSync(d, RM_OPTS); } catch { /* checked below */ }
+    if (fs.existsSync(d)) allDeleted = false;
+  }
+  // Each folder holds its own grant: revoke every refresh token, and access tokens only when no refresh token exists.
+  const refresh = tokens.filter(isRefresh);
+  const targets = refresh.length ? refresh : tokens;
+  let unconfirmed = 0;
+  if (env.PD_SKIP_REVOKE !== "1") {
+    for (const t of targets) if ((await revokeTokens([t], 5000)) !== true) unconfirmed += 1;
+  }
+  result.leftoverRevokeUnconfirmed = unconfirmed;
+  say(`  Found ${dirs.length} sign-in folder(s) left by an earlier run: ${allDeleted ? "deleted" : "could not delete all of"} them` +
+    (env.PD_SKIP_REVOKE === "1" ? "." : unconfirmed ? "; signing them out was not confirmed." : " and signed them out."));
+  if (unconfirmed || !allDeleted) {
+    say(`  To finish: remove clasp at ${PERMISSIONS_URL}${allDeleted ? "" : ` and delete the ${AUTH_PREFIX}* folders in ${os.tmpdir()}`}`);
   }
 }
 
 // ---------- interrupt (Ctrl+C, window closed) ----------
-let aborting = false;
+const ABORT_DEADLINE_MS = 2900; // everything below must finish inside this; Windows gives a closing console ~5 s
 function onSignal() {
   if (aborting) return;
   aborting = true;
+  const t0 = Date.now();
   try { if (currentChild) currentChild.kill(); } catch { /* already gone */ }
-  setTimeout(() => process.exit(130), 4000); // Windows gives a closing console about 5 s
+  setTimeout(() => process.exit(130), ABORT_DEADLINE_MS);
   (async () => {
-    try { await signOutAndClean({ timeoutMs: 2500 }); } catch { /* best effort */ }
-    result.ok = false;
-    result.step = "interrupted";
-    result.error = "The setup window was closed or stopped before it finished.";
+    try {
+      await signOutAndClean({ fast: true, totalMs: Math.max(200, ABORT_DEADLINE_MS - 500 - (Date.now() - t0)) });
+    } catch { /* best effort */ }
+    result.interrupted = true;
+    if (result.execUrl) {
+      result.ok = true; // the web app is deployed; only the tidy-up was cut short
+    } else {
+      result.ok = false;
+      result.step = "interrupted";
+      result.error = "The setup window was closed or stopped before it finished.";
+    }
     writeResult();
     process.exit(130);
   })();
@@ -506,6 +588,7 @@ async function main() {
     else if (mode === "finish") say(`  Found there: a script (${existing.scriptId}) that isn't published yet.`);
     else say(`  Found there: your Print Desk (script ${existing.scriptId}, web address ${existing.deployment.execUrl}).`);
     say(`  Result file for the team: ${resultFile}`);
+    await sweepLeftoverAuth({ reportOnly: CHECK_ONLY });
 
     if (CHECK_ONLY) {
       stage = "clasp-install";
@@ -549,11 +632,12 @@ async function main() {
     fs.mkdirSync(stateDir, { recursive: true });
     // OneDrive folders can be reparse points: clasp compares real paths, so hand it the real one everywhere.
     stateDir = fs.realpathSync.native(stateDir);
-    authDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "print-desk-auth-")));
+    authDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), AUTH_PREFIX)));
+    fs.writeFileSync(path.join(authDir, "owner.json"), JSON.stringify({ pid: process.pid }));
     const authFile = authFileOf(authDir);
     const base = ["-A", authFile, "-P", stateDir];
     const login = await runClasp(["-A", authFile, "-P", authDir, "login"], { cwd: authDir, stream: true });
-    registerSecrets();
+    keepTokens(readTokens(authFile)); // in memory from now on, for redaction and the sign-out
     if (login.code !== 0 || !isFile(authFile)) {
       throw new StepError("login", tail(`${login.stdout}\n${login.stderr}`) || "Sign-in did not finish.");
     }
@@ -659,6 +743,7 @@ async function main() {
     }
     return 0;
   } catch (e) {
+    if (aborting) return 130; // the signal handler signs out, records the result and exits
     const stepName = e instanceof StepError ? e.step : stage;
     const message = e instanceof Error ? e.message : String(e);
     if (stage !== "finish") result.ok = false; // a failure while signing out after a good deploy keeps ok:true

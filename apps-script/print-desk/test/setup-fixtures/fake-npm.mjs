@@ -9,11 +9,13 @@ import { fileURLToPath } from "node:url";
 const argv = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_NPM_LOG, JSON.stringify({ argv, cwd: process.cwd() }) + "\n");
 if (process.env.FAKE_NPM_FAIL === "1") { console.error("npm error code EINTEGRITY"); process.exit(1); }
-const want = ["ci", "--ignore-scripts", "--no-audit", "--no-fund"];
+const want = ["ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"];
 if (!want.every((a) => argv.includes(a))) { console.error(`fake npm: unexpected args ${argv.join(" ")}`); process.exit(1); }
 for (const f of ["package.json", "package-lock.json"]) {
   if (!fs.existsSync(f)) { console.error(`fake npm: ${f} missing`); process.exit(1); }
 }
+// Like real npm ci: the old node_modules is removed first, so nothing already there is trusted.
+fs.rmSync(path.join(process.cwd(), "node_modules"), { recursive: true, force: true });
 const pkgDir = path.join(process.cwd(), "node_modules", "@google", "clasp");
 fs.mkdirSync(path.join(pkgDir, "build", "src"), { recursive: true });
 fs.writeFileSync(path.join(pkgDir, "package.json"),

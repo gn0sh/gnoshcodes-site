@@ -45,6 +45,11 @@ if (isMain) {
   const fail = (msg) => { console.error(msg); process.exit(1); };
 
   if (process.env.FAKE_HANG_AT === cmd) {
+    // FAKE_TERM_OK=1: when stopped, act as if the command finished fine just then (a push that completed).
+    process.on("SIGTERM", () => {
+      if (process.env.FAKE_TERM_OK === "1") { console.log("Pushed 2 files."); process.exit(0); }
+      process.exit(143);
+    });
     setInterval(() => {}, 1000);
   } else {
     if (cmd === "push" && realpathMismatch) fail(`Security Error: srcDir "src" escapes project root.\n  Project root: ${proj}`);
