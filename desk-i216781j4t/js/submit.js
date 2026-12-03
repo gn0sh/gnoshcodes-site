@@ -13,11 +13,13 @@ export function minFillWait(unlockedAt, now = Date.now()) {
   return Math.max(0, unlockedAt + MIN_FILL_MS - now);
 }
 
-// Is this a ticket link we are willing to show as a link? https only, with the §10 fragment.
+// Is this a ticket link we are willing to show as a link? https only (plain http only for a localhost dev server),
+// with the §10 fragment.
+const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]"]);
 export function safeTicketUrl(url) {
   try {
     const u = new URL(url);
-    if (u.protocol !== "https:") return null;
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && LOCAL.has(u.hostname))) return null;
     if (!/^#\d{4,7}\.[A-Za-z0-9_-]{22}$/.test(u.hash)) return null;
     return u.href;
   } catch {
