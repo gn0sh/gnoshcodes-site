@@ -392,6 +392,57 @@ test('digest counts gate locks since the last digest', () => {
   assert.ok(d[0].body.includes('The PIN gate locked 1 time since the last digest.'));
 });
 
+test('M3 review S3: the digest hour starts before marking, so a failed mark never resends it every tick', () => {
+  const { h, t } = settled();
+  h.call({ v: 1, action: 'ticket.reply', ticket: t.ticket, key: t.key, body: 'Any news?', clientMsgId: '6c1f0e2a-3b4d-4c5e-8f60-718293a4b5c6', hp: '' });
+  // Sheets fails while the digest marks what it reported (the mail itself went out).
+  h.run(`var failMark = true; var realRequireTable = requireTable_;
+    requireTable_ = function (name) {
+      if (failMark && /markDigestSent_/.test(new Error().stack)) throw new Error('Service Spreadsheets failed');
+      return realRequireTable.apply(this, arguments);
+    };`);
+  const before = h.props.store.get('LAST_DIGEST_AT');
+  tick(h);
+  assert.equal(digests(h).length, 1);
+  assert.ok(h.rows('log').some((l) => l.code === 'MAIL_AFTER'));
+  assert.notEqual(h.props.store.get('LAST_DIGEST_AT'), before, 'hour stamped despite the failure');
+  for (let i = 0; i < 5; i += 1) {
+    h.clock.advanceMinutes(5);
+    tick(h);
+  }
+  assert.equal(digests(h).length, 1, 'no resend within the hour');
+  h.run('failMark = false;');
+  h.clock.advanceMinutes(40);
+  tick(h);
+  assert.equal(digests(h).length, 2, 'next hour: the unmarked reply is reported again, not lost');
+  assert.ok(digests(h)[1].body.includes('> Any news?'));
+});
+
+test('M3 security #5: the digest folder link comes from sys_folder_id (plain Drive id only), never the folder_url cell', () => {
+  const h = fresh();
+  const a = makeTicket(h);
+  const b = makeTicket(h, { email: 'sam@example.com' });
+  tick(h); // creates the folders; the first digest goes out
+  h.clock.advanceMinutes(61);
+  h.mail.state.sent.length = 0;
+  const idA = h.rows('tickets').find((r) => Number(r.ticket) === a.ticket).sys_folder_id;
+  assert.match(String(idA), /^[A-Za-z0-9_-]+$/);
+  // Both tickets back to "not yet notified", with folder_url cells the Lead or a script could have changed.
+  for (const x of [a, b]) {
+    const row = ticketRow(h, x.ticket);
+    h.apiWrite('tickets', row, 'sys_owner_notified_at', '');
+    h.apiWrite('tickets', row, 'folder_url', 'https://evil.example/phish');
+  }
+  h.apiWrite('tickets', ticketRow(h, b.ticket), 'sys_folder_id', 'x"> https://evil.example/');
+  h.clock.advanceMinutes(61);
+  tick(h);
+  const body = digests(h).at(-1).body;
+  assert.ok(!body.includes('evil.example'), 'neither cell text reaches the email');
+  assert.ok(body.includes(`Files: https://drive.google.com/drive/folders/${idA}\n`), 'link built from the id');
+  const bPart = body.slice(body.indexOf(`#${b.ticket} `));
+  assert.ok(!bPart.split('\n').slice(0, 3).some((l) => l.includes('Files:')), 'a malformed id gets no link');
+});
+
 test('the 4-minute budget: tick stops starting new sends after 4 minutes and the next tick finishes', () => {
   const h = fresh();
   const made = [];

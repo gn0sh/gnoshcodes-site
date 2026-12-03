@@ -75,7 +75,7 @@ function collectDigest_() {
     known[n] = true;
     if (String(t.sys_owner_notified_at) === '') {
       if (d.newTickets.length < max) {
-        d.newTickets.push({ n: n, row: t._row, kind: String(t.kind), title: cleanText_(t.title), folder: String(t.folder_url) });
+        d.newTickets.push({ n: n, row: t._row, kind: String(t.kind), title: cleanText_(t.title), folder: driveFolderLink_(t.sys_folder_id) });
       } else {
         d.moreTickets += 1;
       }
@@ -165,6 +165,16 @@ function addHeld_(d, seenBefore, key, content, item) {
   if (seenBefore[key] !== fp) d.held.push(item);
 }
 
+/**
+ * The folder link for the digest, built from sys_folder_id (never the editable folder_url cell, M3 security #5).
+ * '' unless the id is a plain Drive id, so a pasted URL or text can't put anything else into the owner's email.
+ */
+function driveFolderLink_(id) {
+  const s = String(id == null ? '' : id).trim();
+  if (!/^[A-Za-z0-9_-]{10,200}$/.test(s)) return '';
+  return 'https://drive.google.com/drive/folders/' + s;
+}
+
 function excerpt_(text) {
   const s = cleanText_(text).replace(/\s+/g, ' ');
   return s.length > LIMITS.digestExcerptChars ? s.slice(0, LIMITS.digestExcerptChars) + '...' : s;
@@ -235,9 +245,13 @@ function digestBody_(d) {
   return lines.join('\n');
 }
 
-/** After the digest is sent: mark what it reported, remember held text, start the next hour. */
+/**
+ * After the digest is sent: start the next hour first, so a failure below can't resend it every tick (M3 review
+ * S3); then mark what it reported and remember held text. Anything left unmarked goes in the next hour's digest.
+ */
 function markDigestSent_(d) {
   const now = new Date();
+  setProp_(PROP.LAST_DIGEST_AT, now.getTime());
   const tickets = requireTable_('tickets');
   d.newTickets.forEach(function (t) {
     tickets.setByKey('ticket', t.n, t.row, { sys_owner_notified_at: now });
@@ -253,5 +267,4 @@ function markDigestSent_(d) {
     scriptProps_().deleteProperty(PROP.DIGEST_SEEN);
     logEvent_({ level: 'warn', action: 'digest', code: 'DIGEST_SEEN_FULL' });
   }
-  setProp_(PROP.LAST_DIGEST_AT, now.getTime());
 }
