@@ -244,6 +244,28 @@ test('a bad session URI is never fetched (property tampered) and Drive handing b
   assert.ok(![...h.props.store.values()].some((v) => v.includes('evil.example.com/?')));
 });
 
+test('M2 security delta: a failed upload.start gives the session its declared bytes back; an honest restart works', () => {
+  const { h, session, sid } = ready();
+  h.drive.failNext({ method: 'POST', urlIncludes: 'uploadType=resumable', status: 503 });
+  const failed = start(h, session, { role: 'model', name: 'big.stl', size: MODEL_MAX });
+  assert.equal(failed.error.code, 'UPLOAD_FAILED');
+  const counts = JSON.parse(h.cache.service.getScriptCache().get(`sess:${sid}`));
+  assert.deepEqual(counts, { starts: 1, bytes: 0 }, 'bytes refunded, the start stays counted');
+  assert.equal(JSON.parse(h.props.api.getProperty('DAY_COUNTERS')).uploadStarts, 1, 'day start count is not given back');
+
+  // Without the refund, 25 MiB + 25 MiB would pass the 40 MiB session cap and this would be RATE_LIMITED.
+  const again = start(h, session, { role: 'model', name: 'big.stl', size: MODEL_MAX });
+  assert.ok(again.ok, JSON.stringify(again));
+  assert.equal(JSON.parse(h.props.api.getProperty('DAY_COUNTERS')).uploadStarts, 2);
+  assert.deepEqual(JSON.parse(h.cache.service.getScriptCache().get(`sess:${sid}`)), { starts: 2, bytes: MODEL_MAX });
+
+  // A thrown fetch error at start refunds too.
+  h.drive.failNext({ method: 'POST', urlIncludes: 'uploadType=resumable', throws: 'Address unavailable' });
+  const thrown = start(h, session, { role: 'photo', name: 'p.jpg', size: 1000 });
+  assert.equal(thrown.ok, false);
+  assert.deepEqual(JSON.parse(h.cache.service.getScriptCache().get(`sess:${sid}`)), { starts: 3, bytes: MODEL_MAX });
+});
+
 test('Drive errors mid-upload (5xx, expired session 404, network) -> UPLOAD_FAILED, URI dropped, reserved bytes stay counted (R2)', () => {
   for (const fail of [{ status: 503 }, { status: 404 }, { throws: 'Address unavailable' }]) {
     const { h, session } = ready();

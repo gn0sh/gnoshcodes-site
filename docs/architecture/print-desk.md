@@ -486,7 +486,10 @@ retries, mutex expiries or lock contention, and whatever anyone types into the S
 subtracts that upload's `size_declared` from `sess:<sid>.bytes` (never below 0). `starts` is never given back.
 Lock busy → skipped and logged (an honest restart may then see `RATE_LIMITED{scope:"session"}`; rare). Safe because
 the session counters are soft (§7): I-STORE and I-START don't depend on them, and restarts stay bounded by 8 starts
-per session and by I-START per day. `daily`'s stale purge doesn't refund (the 2 h cache entry is gone by then).
+per session and by I-START per day. `daily`'s stale purge doesn't refund (the 2 h cache entry is gone by then). The
+same refund applies when `upload.start` gets no session URI from Drive (`UPLOAD_FAILED` or a thrown fetch, M2
+delta): its declared size goes back to `sess:<sid>.bytes` under the lock before the error is returned (busy →
+skipped); the session's `starts` and the day's `uploadStarts` stay spent.
 
 **P1 parent checks (M2 #4, `print-desk-sheet/trust-boundary`).** A Drive write whose target id was read from a
 Sheet cell (Brian or the Lead can edit any cell) first does `GET files/<id>?fields=id,mimeType,trashed,parents`:
