@@ -59,6 +59,13 @@ function openTable_(name, required) {
   return makeTable_(name, sheet, cols);
 }
 
+/** openTable_ for request paths: a missing tab or header (already logged as SHEET_SCHEMA) becomes INTERNAL. */
+function requireTable_(name, required) {
+  const t = openTable_(name, required);
+  if (!t) throw new Error('SHEET_SCHEMA ' + name);
+  return t;
+}
+
 function reportSchema_(name, problem) {
   if (name === 'log') {
     console.error('SHEET_SCHEMA log: ' + problem);

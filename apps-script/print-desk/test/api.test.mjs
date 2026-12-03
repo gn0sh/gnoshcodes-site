@@ -28,7 +28,7 @@ test('doPost without postData is BAD_REQUEST', () => {
 test('an unexpected exception is INTERNAL with a ref, and the ref is logged', () => {
   const h = createHarness();
   h.props.state.failAll = true;
-  const res = h.call({ v: 1, action: 'health' });
+  const res = h.call({ v: 1, action: 'gate.unlock', pin: 'test-pin-000000', hp: '' });
   assert.equal(res.ok, false);
   assert.equal(res.error.code, 'INTERNAL');
   assert.match(res.error.ref, /^[0-9a-f]{8}$/);

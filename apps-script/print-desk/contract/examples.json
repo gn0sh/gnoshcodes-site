@@ -78,13 +78,15 @@
     {
       "id": "*/INTERNAL",
       "action": "*",
-      "title": "Unexpected exception; ref matches a log row",
+      "title": "Unexpected exception (any action but health, which touches no service); ref matches a log row",
       "given": [
         "properties-broken"
       ],
       "request": {
         "v": 1,
-        "action": "health"
+        "action": "gate.unlock",
+        "pin": "test-pin-000000",
+        "hp": ""
       },
       "response": {
         "ok": false,

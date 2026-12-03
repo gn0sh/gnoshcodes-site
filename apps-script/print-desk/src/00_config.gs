@@ -8,8 +8,8 @@
 const SERVICE_NAME = 'print-desk';
 const API_VERSION = 1;
 
-/** Set to the real desk folder when the frontend picks it (task F1). The fragment `#<n>.<key>` is appended. */
-const TICKET_PAGE_URL = 'https://gnoshcodes.com/desk-SLUG/ticket.html';
+/** The desk's ticket page (folder picked in task F1). The fragment `#<n>.<key>` is appended (§10). */
+const TICKET_PAGE_URL = 'https://gnoshcodes.com/desk-i216781j4t/ticket.html';
 
 /** A request body longer than this is BAD_REQUEST (§6). */
 const MAX_BODY_CHARS = 6000000;
@@ -31,7 +31,17 @@ const LIMITS = {
   gateFailWindowMs: 15 * 60 * 1000,
   gateFailsToLock: 5,
   gateLockMs: 60 * 60 * 1000,
+  lockMailEveryMs: 24 * 60 * 60 * 1000, // at most one lockout email per 24 h (§7)
+  deskBodyMax: 2000, // signed desk text shown or emailed (§11.2)
+  readyNoteMax: 500,
+  filamentCostMax: 80,
+  linkClosedDays: 60, // a ticket closed this long is TICKET_NOT_FOUND (§10, §11.1)
+  mailReserve: 5, // requester mail only while the remaining quota is above this (§9)
+  mailMaxAttempts: 5,
 };
+
+/** Sender name on every email (§9). */
+const MAIL_FROM_NAME = 'gnoshcodes print desk';
 
 /** Script Property defaults for the optional daily caps (§5.1). */
 const LIMIT_DEFAULTS = {
@@ -63,6 +73,27 @@ const PROP = {
   DESK_OPEN: 'DESK_OPEN',
   OWNER_DIGEST: 'OWNER_DIGEST',
 };
+
+/**
+ * Common PINs and passwords refused as PRINT_DESK_PIN (§7, S1 finding 7), lowercase. Repeated characters,
+ * straight runs (123456, abcdef, 987654) and repeated 1-3 character blocks (121212, 123123) are caught by
+ * rule in gate.gs and need no entry here.
+ */
+const WEAK_PINS = [
+  'password', 'password1', 'password12', 'password123', 'passw0rd', 'p@ssw0rd', 'p@ssword', 'pa55word',
+  'qwerty', 'qwerty1', 'qwerty12', 'qwerty123', 'qwertyui', 'qwertyuiop', 'asdfgh', 'asdfghjk', 'asdfghjkl',
+  'zxcvbn', 'zxcvbnm', '1qaz2wsx', 'qazwsx', 'q1w2e3r4', '1q2w3e4r', '1q2w3e4r5t', 'q1w2e3r4t5', 'a1b2c3',
+  'abc123', 'abcd1234', '123abc', 'letmein', 'letmein1', 'welcome', 'welcome1', 'iloveyou', 'monkey',
+  'dragon', 'master', 'sunshine', 'princess', 'football', 'baseball', 'superman', 'batman', 'trustno1',
+  'shadow', 'michael', 'jennifer', 'hunter', 'hunter2', 'freedom', 'whatever', 'starwars', 'pokemon',
+  'secret', 'changeme', 'default', 'admin', 'admin123', 'administrator', 'login', 'access', 'mustang',
+  'charlie', 'cheese', 'computer', 'internet', 'killer', 'soccer', 'hockey', 'ginger', 'summer', 'winter',
+  'printer', 'printdesk', 'print desk', 'gnoshcodes', '3dprint', '3dprinter', 'filament',
+  '112233', '11223344', '123321', '654456', '159753', '147258', '147258369', '741852', '741852963',
+  '963852', '258456', '159357', '753951', '102030', '100200', '101010', '202020', '696969', '131313',
+  '420420', '123654', '123789', '789456', '456789123', '1234qwer', '000001', '123qwe', 'qwe123',
+  '19691969', '12341234', '11111111', '88888888', '12344321', '1234567a', 'a1234567', 'aa123456',
+];
 
 const KINDS = ['new print', 'reprint', 'fix', 'other'];
 const STATUSES = ['new', 'reviewing', 'queued', 'printing', 'ready', 'done', 'waiting', 'cancelled'];
