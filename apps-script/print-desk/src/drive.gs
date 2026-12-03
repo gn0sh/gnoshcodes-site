@@ -178,3 +178,65 @@ function driveDeleteFile_(id) {
   const r = driveRequest_('delete', DRIVE_FILES_URL + '/' + encodeURIComponent(id));
   if (r.code !== 204 && r.code !== 200 && r.code !== 404) throw driveFailure_('delete', r.code);
 }
+
+/**
+ * Moves a file or folder to the trash (`PATCH {trashed:true}`, §11.1 closed-ticket purge: recoverable for 30 days,
+ * because a ticket folder may hold files Brian added). A 404 counts as done. Throws a DriveError otherwise.
+ */
+function driveTrashFile_(id) {
+  const r = driveRequest_('patch', DRIVE_FILES_URL + '/' + encodeURIComponent(id) + driveQuery_({ fields: 'id,trashed' }), {
+    trashed: true,
+  });
+  if (r.code !== 200 && r.code !== 404) throw driveFailure_('trash', r.code);
+}
+
+/**
+ * Every non-trashed child of a folder, from Drive's own listing (P2 in §8.1.1): [{id, createdTime}], all pages.
+ * Under drive.file Drive lists only files this app made. Throws a DriveError on failure.
+ */
+function driveListChildren_(folderId) {
+  const out = [];
+  let pageToken = null;
+  for (let page = 0; page < 50; page += 1) {
+    const r = driveRequest_(
+      'get',
+      DRIVE_FILES_URL +
+        driveQuery_({
+          q: "'" + String(folderId).replace(/['\\]/g, '') + "' in parents and trashed = false",
+          fields: 'nextPageToken,files(id,createdTime)',
+          pageSize: 1000,
+          pageToken: pageToken,
+        }),
+    );
+    if (r.code !== 200 || !r.body || !Array.isArray(r.body.files)) throw driveFailure_('list', r.code);
+    r.body.files.forEach(function (f) {
+      if (f && typeof f.id === 'string') out.push({ id: f.id, createdTime: f.createdTime || '' });
+    });
+    pageToken = r.body.nextPageToken || null;
+    if (!pageToken) return out;
+  }
+  return out;
+}
+
+/** The permissions list of a file or folder (`daily` sharing check, §11). Throws a DriveError on failure. */
+function driveListPermissions_(id) {
+  const r = driveRequest_(
+    'get',
+    DRIVE_FILES_URL + '/' + encodeURIComponent(id) + '/permissions' + driveQuery_({ fields: 'permissions(id,type,role,emailAddress)' }),
+  );
+  if (r.code !== 200 || !r.body || !Array.isArray(r.body.permissions)) throw driveFailure_('permissions', r.code);
+  return r.body.permissions;
+}
+
+/**
+ * Drive storage (F12, `about.get` under drive.file): {limit, usage} in bytes; limit is null when Drive reports
+ * none (unlimited plan or a missing field). Throws a DriveError on failure.
+ */
+function driveStorageQuota_() {
+  const r = driveRequest_('get', DRIVE_ABOUT_URL + driveQuery_({ fields: 'storageQuota' }));
+  if (r.code !== 200 || !r.body || !r.body.storageQuota) throw driveFailure_('about', r.code);
+  const q = r.body.storageQuota;
+  const limit = q.limit === undefined || q.limit === null || q.limit === '' ? null : Number(q.limit);
+  const usage = Number(q.usage);
+  return { limit: Number.isFinite(limit) ? limit : null, usage: Number.isFinite(usage) ? usage : null };
+}

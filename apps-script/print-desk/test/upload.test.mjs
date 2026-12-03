@@ -397,7 +397,7 @@ test('submit attaches: files moved from _staging into the ticket folder and rena
   assert.equal(h.rows('tickets')[0].files, 'model: Clip v2.stl (0.0 MB); photos: 2');
 });
 
-test('staging hook for daily (B8): unattached uploads older than 24 h are hard-deleted (DELETE, never trash)', () => {
+test('staging sweep (daily, B8 P2): unattached uploads older than 24 h are hard-deleted (DELETE, never trash)', () => {
   const { h, session } = ready();
   const id = uploadFile(h, session, { size: 1000, bytes: asciiStl(1000) });
   const open = startUpload(h, session, { size: 5000000 });
@@ -408,7 +408,7 @@ test('staging hook for daily (B8): unattached uploads older than 24 h are hard-d
   h.clock.advanceMinutes(1);
   assert.equal(stale(id), true);
   assert.equal(stale(open), true);
-  h.run(`(function(){ const t = requireTable_('uploads'); t.readRecords().forEach(function (u) { if (isStaleStagingUpload_(u, Date.now())) purgeStagingUpload_(t, u); }); })()`);
+  h.fn('daily')();
   assert.equal(h.drive.view(fileId), null, 'gone, not in the trash');
   assert.ok(h.drive.requests.some((r) => r.method === 'DELETE' && r.url.includes(fileId)));
   assert.ok(!h.drive.requests.some((r) => r.method === 'PATCH' && r.url.includes(fileId)));

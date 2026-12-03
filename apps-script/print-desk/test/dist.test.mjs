@@ -20,6 +20,9 @@ test('src/ uses only what Apps Script V8 has, and no DriveApp or GmailApp (§12.
     [/\bBuffer\b|\bprocess\.|\bTextEncoder\b|\bTextDecoder\b|\bsetTimeout\b|\bsetInterval\b/, 'Node/browser globals'],
     [/\bnew URL\(|\bURLSearchParams\b|(?<![.\w])fetch\(/,'URL/fetch (use UrlFetchApp and manual parsing)'],
     [/\bDriveApp\b|\bGmailApp\b|\bDocumentApp\b/, 'broad-scope services'],
+    // The Drive advanced service is enabled in the manifest only so Google turns the Drive API on for the script's
+    // project (F14); the code still calls Drive REST through UrlFetchApp, never the `Drive.` service object.
+    [/(?<![.\w])Drive\s*\./, 'the Drive advanced service object (use drive.gs REST helpers)'],
     [/\beval\(|\bnew Function\(/, 'eval'],
   ];
   for (const { name, path } of listSources()) {
@@ -41,4 +44,17 @@ test('appsscript.json matches §12.1', () => {
   );
   assert.ok(docScopes.length >= 6, 'scopes parsed from §12.1');
   assert.deepEqual([...m.oauthScopes].sort(), docScopes.sort());
+});
+
+test('manifest: the Drive advanced service is enabled (F14) and the scope list is exactly the six of §12.1', () => {
+  const m = JSON.parse(readFileSync(join(ROOT, 'appsscript.json'), 'utf8'));
+  assert.deepEqual(m.dependencies, { enabledAdvancedServices: [{ userSymbol: 'Drive', serviceId: 'drive', version: 'v3' }] });
+  assert.deepEqual(m.oauthScopes, [
+    'https://www.googleapis.com/auth/spreadsheets.currentonly',
+    'https://www.googleapis.com/auth/drive.file',
+    'https://www.googleapis.com/auth/script.send_mail',
+    'https://www.googleapis.com/auth/script.external_request',
+    'https://www.googleapis.com/auth/script.scriptapp',
+    'https://www.googleapis.com/auth/userinfo.email',
+  ]);
 });

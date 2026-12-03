@@ -10,7 +10,7 @@
  *   on completion; refunds R2 (bytes Drive says it didn't keep) and R5 (a failed upload's declared size back to
  *   its session) when the chunk ends.
  * - submit (tickets.gs) claims complete uploads; attachUploads_ moves them into the ticket folder (P1).
- * - purgeStagingUpload_ is the hard-delete hook for `daily` (B8, §11.1).
+ * - purgeStagingUpload_ is the stale-row hook for `daily` (B8, P2 in §8.1.1); daily deletes the files from Drive's listing.
  */
 
 const UPLOAD_INFLIGHT_TTL_S = 120;
@@ -434,13 +434,11 @@ function isStaleStagingUpload_(rec, nowMs) {
 }
 
 /**
- * Hook for `daily` (B8, §11.1): hard-deletes an unattached upload's staging file (`DELETE`, never trash, so it
- * never sits in Brian's quota), drops its session URI property and marks the row `purged`. Throws a DriveError
- * if Drive refuses the delete (the row is left as it was for the next run).
+ * Hook for `daily` (B8, P2 in §8.1.1): marks a stale unattached upload's row `purged` and drops its session URI
+ * property. It deletes nothing in Drive: the staging files themselves are hard-deleted by `daily` from Drive's own
+ * listing of `_staging`, never by the Sheet's `drive_file_id` (a cell anyone with the Sheet can edit, M2 #4).
  */
 function purgeStagingUpload_(t, rec) {
-  const fileId = String(rec.drive_file_id);
-  if (fileId) driveDeleteFile_(fileId);
   scriptProps_().deleteProperty(PROP.UPLOAD_URI_PREFIX + String(rec.upload_id));
   t.setByKey('upload_id', String(rec.upload_id), rec._row, { status: 'purged' });
 }

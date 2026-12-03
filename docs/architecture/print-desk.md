@@ -30,7 +30,8 @@ Verified against Google's docs on 2026-12-03 unless marked.
 | F11 | "Script executions and API requests don't cause triggers to run" (e.g. `Range.setValue()` doesn't fire `onEdit`) | [Triggers, Restrictions](https://developers.google.com/apps-script/guides/triggers) | An installable `onEdit` fires for Brian's edits in the Sheets UI but **not** for the Lead's connector (Sheets API) writes: the basis of the approval signature (§11.2) |
 | F12 | Drive `about.get` is authorized by `drive.file`; it returns `storageQuota` (`limit`, `usage`, `usageInDriveTrash`) | [about.get](https://developers.google.com/workspace/drive/api/reference/rest/v3/about/get) | `daily` can check free space without a broader scope (§11) |
 | F13 | *Unverified:* an installable `onEdit` fires for edits made in the Sheets **mobile** apps | none | Checked in R1. If not, Brian approves from a computer; held rows show in the digest (§11.2) |
-| F14 | *Unverified (M1 review #4; Google's docs couldn't be fetched from the build sandbox):* Drive REST calls through `UrlFetchApp` with `ScriptApp.getOAuthToken()` work in the script's default Cloud project without enabling the Drive API there; and whether adding the Drive advanced service (`enabledAdvancedServices`, which would enable it) adds any OAuth scope beyond §12.1 | none | Not added to the manifest (a scope change needs a security review, §12.1). R1 checks it: `setup()` creating the Drive folders is the first Drive call; a `403` there (logged as `HTTP 403`) means the API must be enabled. Fallback in §16 |
+| F15 | *Unverified:* in an installable on-edit trigger, `e.user.getEmail()` returns the editing user's address when the owner edits his own Sheet (Google documents `e.user` as available "depending on security restrictions") | none | `onOwnerEdit` signs only when it equals `OWNER_EMAIL`, so if it comes back blank nothing is signed (fail safe: held rows show in the digest). Checked in R1 with the desk reply typed on a computer |
+| F14 | *Unverified (M1 review #4; Google's docs couldn't be fetched from the build sandbox):* Drive REST calls through `UrlFetchApp` with `ScriptApp.getOAuthToken()` work in the script's default Cloud project without enabling the Drive API there; and whether adding the Drive advanced service (`enabledAdvancedServices`, which would enable it) adds any OAuth scope beyond §12.1 | none | **Decided after the M2 security review:** the manifest enables the Drive advanced service (§12.1) so Google turns the Drive API on for the script's project; the code still calls Drive REST through `UrlFetchApp`, never the `Drive.` object (a test checks), and `oauthScopes` stay exactly the six of §12.1 (a test checks). R1 checks it: the consent screen lists exactly those six; `setup()` creating the Drive folders is the first Drive call, and a `403` there (logged as `HTTP 403`) means adding the Drive service once in the editor (§16) |
 
 The `docs/platform-facts.md` file holds the same list for the repo.
 
@@ -101,6 +102,8 @@ The path is not a secret (the repo is public); the PIN and link keys are the con
 | `GATE_LOCK_MAILED_AT` | runtime | epoch-ms of the last `lockout` email (at most one per 24 h, §7) |
 | `DAY_COUNTERS` | runtime | `{"day":"2026-12-03","tickets":0,"uploadBytes":0,"uploadStarts":0,"replies":0,"ownerMails":0}` (script time zone, America/Chicago). `uploadBytes` = chunk bytes **reserved under the lock before each Drive PUT**, less only what Drive's `308 Range` shows it didn't keep; `uploadStarts` = `upload.start` calls that reached Drive, never given back (§8.1.1). Every write is a read-modify-write of the whole JSON, so **every writer holds the script lock** (§8.1.2) |
 | `LAST_DIGEST_AT` | runtime | epoch-ms of the last `owner_digest` (at most one per hour, §9) |
+| `DIGEST_SEEN` | runtime (`tick`) | JSON `{key: fingerprint}` of the held desk rows and owner text the last digest saw, so each is reported once per version of its text (§9) |
+| `TICK_RUNNING_AT` | runtime (`tick`) | `<epoch-ms>:<token>` while a `tick` runs (one at a time, so `sendNow` can't overlap the timed run); a claim older than 7 min is stale |
 | `UPLOADS_PAUSED` | `daily` | `low-storage` while Drive free space < 2 GB (§11); cleared by `daily` at ≥ 2.5 GB |
 | `UPLOAD_URI_<uploadId>` | runtime | Drive resumable session URI (§8.1); deleted on complete, fail or purge. **Never in the Sheet**. At most 100 live when a start is let through, so ≤ 130 at any time (§8.1.1 I-START) |
 | `DESK_OPEN` | Brian, optional | unset, blank or `true` = open; **anything else** (`false`, `no`, a typo) closes the gate (`GATE_CLOSED`): fail closed |
@@ -179,7 +182,7 @@ first. **Owner** below means Brian in the Sheets UI; **Lead** writes are limited
 
 The Drive session URI is **not** a column: it lives in Script Properties `UPLOAD_URI_<uploadId>` (§5.1, §8.1).
 
-**`outbox`**: `id`, `created_at`, `kind` (`created` `printing` `ready` `reply` `new_link` `owner_digest` `lockout`),
+**`outbox`**: `id`, `created_at`, `kind` (`created` `printing` `ready` `reply` `new_link` `owner_digest` `lockout` `sharing` `storage_low`),
 `ticket`, `ref` (message id for `reply`), `to`, `status` (`pending` `sending` `sent` `failed`), `attempts`,
 `sent_at` (send time; while `sending`, the claim time, §14), `last_error`. **No body and no link are stored**; both are rendered at send time.
 
@@ -376,9 +379,10 @@ average. The cost is that anyone can lock the gate (§13). **A lock never ends i
 Verify: split, recompute, constant-time compare, `exp > now`. Changing the PIN changes the key, so every open
 session fails with `SESSION_INVALID`. So does closing the desk (`DESK_OPEN=false`, or the PIN property removed or
 made weak; decided in B3), so the D2 rollback stops submits at once; a lockout still doesn't.
-**What closing the desk does and doesn't do (M1 review #5):** it is a *pause*, not a revocation. Sessions are
-refused while it is closed, but a session that hasn't reached `exp` works again if the desk reopens with the same PIN
-(the key is unchanged); change the PIN to end them for good. `ticket.get` and `ticket.reply` stay live (links don't
+**What closing the desk does and doesn't do (M1 review #5):** it **pauses** sessions, it doesn't revoke them.
+Sessions are refused while it is closed, but a session that hasn't reached `exp` (2 h after the PIN was entered) works
+again if the desk reopens with the same PIN within that time (the key is unchanged); change the PIN to end them for
+good. `ticket.get` and `ticket.reply` stay live (links don't
 depend on the gate; `rotateLinkSecret()` or `send_new_link` revoke links). The full stop is archiving the web-app
 deployment (Deploy > Manage deployments > Archive), named as such in the D2 rollback plan.
 Per-session counters in `CacheService` (`sess:<sid>`, 2 h): ≤ 8 `upload.start`,
@@ -527,13 +531,13 @@ All paths are in `apps-script/print-desk/src/`. "Lock" = the script lock (`withS
 | | `uploads.gs:attachUploads_` (from `tickets.gs:afterCreate_`, later `tick` step 4) | read; write `attached`; Drive move by `drive_file_id` cell | Moves only; P1 | Add P1 (staging parent; already-moved case) |
 | | `tickets.gs:ticketFiles_` | read | none | |
 | | `uploads.gs:isStaleStagingUpload_`, `purgeStagingUpload_` (B8 hook) | read; write `purged`; **`DELETE` by `drive_file_id` cell (M2 #4)** | Trust-boundary gap | Per P2: deletes come from the staging listing; `purgeStagingUpload_` keeps only the URI delete + `purged` write; never deletes an id it didn't find in staging |
-| | `triggers.gs:daily` (empty, B8) | — | — | P2 sweep, orphan sweep, 7-day `purged` row delete |
-| | `triggers.gs:tick` (empty, B7) | — | — | Step 4 retry calls `attachUploads_` with a P1-checked `sys_folder_id` |
+| | `daily.gs:dailyPurgeStaging_` (B8) | P2 sweep from the `_staging` listing, orphan sweep, 7-day `purged` row delete | Built (B8) | |
+| | `triggers.gs:tickAttachRetries_` (B7) | step 4 retry: `attachUploads_` with a P1-checked `sys_folder_id` (`daily.gs:ticketFolderCheck_`) | Built (B7) | |
 | | Brian / the Lead (Sheet) | any cell | I-STORE and I-START read no Sheet cell; P1/P2 cover Drive targets | |
 | `UPLOAD_URI_*` | `uploads.gs:actionUploadStart_` | set after the row | ≤ 1 per counted start; live cap 100 at check | Live-key count under the lock (§8.1 step 1) |
 | | `uploads.gs:receiveChunk_` | read; delete on complete | Prefix-checked (`drive.gs:isDriveSessionUri_`, ≤ 2,000 chars) | |
 | | `uploads.gs:failUpload_`, `purgeStagingUpload_` | delete | Frees slots | |
-| | `triggers.gs:daily` (B8) | orphan delete | Keys first, then rows (P2) | Build per P2 |
+| | `daily.gs:dailyPurgeStaging_` (B8) | orphan delete | Keys first, then rows (P2) | Built (B8) |
 | | `sheet.gs` log writer | drops `uri` fields | Never in the Sheet | |
 | `_staging` folder | `setup.gs:ensureFolders_` | create, set `STAGING_FOLDER_ID` | No bytes | |
 | | `drive.gs:driveStartResumable_` (from `actionUploadStart_`) | session with parent staging | Metadata only (F7) | |
@@ -542,7 +546,7 @@ All paths are in `apps-script/print-desk/src/`. "Lock" = the script lock (`withS
 | | `attachUploads_` → `drive.gs:driveMoveFile_` | move out of staging | P1 | see above |
 | | `purgeStagingUpload_` → `driveDeleteFile_`; `daily` (B8) | hard delete | P2 (listing, parent by construction) | Add `drive.gs:driveListChildren_(folderId)` |
 | `UPLOADS_PAUSED` | `uploads.gs:uploadsPaused_` (in `actionUploadStart_`) | read; any non-blank value pauses | Gates starts only; in-flight finish inside `cap + slack` | |
-| | `triggers.gs:daily` (B8) | set < 2 GB free, clear ≥ 2.5 GB | Backstop for the whole account | Build per §11 |
+| | `daily.gs:dailyStorageCheck_` (B8) | set < 2 GB free, clear ≥ 2.5 GB | Backstop for the whole account | Built (B8) |
 | `sess:<sid>` (cache) | `uploads.gs:sessionUploadCounts_`, `actionUploadStart_` | read; write under lock | Soft; bounds nothing alone | |
 | | `uploads.gs:finishChunk_` | — | — | R5 refund under the same lock hold |
 | `inflight:<id>` (cache) | `uploads.gs:actionUploadChunk_` set under lock; `finishChunk_` remove | mutex | Offset correctness only; I-STORE doesn't rely on it | |
@@ -597,8 +601,10 @@ The `outbox.to` column is filled at send time from the verified cell, never trus
 | `ready` | same for `ready` | requester | "Ticket #n is ready." + signed `ready_note` (omitted if unsigned or over cap) + link |
 | `reply` | tick finds a signed `desk` message with blank `sys_emailed_at` (§11.2) | requester | "New message on ticket #n:" + the signed desk body (≤ 2,000 chars) + link |
 | `new_link` | tick finds `send_new_link` ticked | requester | "Here is a new link to ticket #n. Your old link no longer works." + link |
-| `owner_digest` | tick, at most once an hour (`LAST_DIGEST_AT`), when there is something to report, if `OWNER_DIGEST≠off` | owner | new tickets (number, kind, title, folder link), requester reply excerpts (300 chars), held desk rows and owner text, `EMAIL_SIG` failures, lock count since the last digest; the Sheet URL. No link keys. Requester text is quoted and labelled "from the requester" |
+| `owner_digest` | tick, at most once an hour (`LAST_DIGEST_AT`), when there is something to report, if `OWNER_DIGEST≠off` | owner | new tickets (number, kind, title, folder link), requester reply excerpts (300 chars), held desk rows and owner text (each once per version of its text, `DIGEST_SEEN`), drafts picked up since the last digest, `EMAIL_SIG` failures, `PARENT_MISMATCH` skips (§8.1.1 P1), lock count since the last digest; the Sheet URL. No link keys. Requester text is quoted and labelled "from the requester" |
 | `lockout` | gate locks and no `lockout` email in the last 24 h (§7) | owner | lock time, how to unlock and change the PIN |
+| `sharing` | `daily` finds a permission on the root folder besides the owner (§11) | owner | which folder, how to make it private again |
+| `storage_low` | `daily` sets `UPLOADS_PAUSED` (§11), once per pause | owner | uploads paused, how to free space, when they resume |
 
 **Outbox and quota (finding 2).** Every email is an `outbox` row. Two budgets per day:
 - **Owner mail** (`owner_digest`, `lockout`, alerts): at most `LIMIT_OWNER_MAILS_PER_DAY` (15), counted in
@@ -645,21 +651,22 @@ stored (no trim), so signer and checker can't disagree. The Lead can read the Sh
 is unguessable without `LINK_SECRET` even if they weren't).
 
 ## 11. Triggers
-**`tick`, every 5 minutes** (stops starting new work after 4 minutes):
+**`tick`, every 5 minutes** (stops starting new work after 4 minutes; one run at a time, `TICK_RUNNING_AT`):
 1. Status diff for each ticket row: `s = lower(trim(status))`. Not a known status → `log warn BAD_STATUS` once per
    value change, skip. If `s ≠ sys_status_notified`: set `sys_status_changed_at`, `last_activity_at`; if `s ∈
    {printing, ready}` and `s ∉ sys_status_emails`, queue that email and append `s`; entering `done`/`cancelled` sets
    `sys_closed_at`, leaving them clears it; set `sys_status_notified = s`. (Status may come from the Lead: status
    emails are fixed templates, so a status carries no Lead text.)
 2. `send_new_link` ticked: new nonce, untick, queue `new_link` (recipient check, §9).
-3. `messages` rows with author `desk`, `draft` or `note` and blank `created_at`: fill `created_at` and `sys_msg_id`
-   (first pick-up). A `desk` row at first pick-up that is unsigned or over 2,000 chars is **held**: added once to the
+3. `messages` rows with author `desk`, `draft` or `note` and blank `sys_msg_id`: fill `created_at` and `sys_msg_id`
+   (first pick-up; keyed on ticket, author, body and the blank id, so a row edited or moved meanwhile waits a tick). A `desk` row at first pick-up that is unsigned or over 2,000 chars is **held**: added once to the
    next digest ("not sent: change its author cell to `desk` in the Sheet yourself to approve", or "too long").
    `draft` rows at first pick-up are listed in the digest as "drafts to review".
    Then every `desk` row with blank `sys_emailed_at` whose `sys_approved_sig` matches and body ≤ 2,000 chars: queue
    `reply`, set `sys_emailed_at` when sent. A held row is sent on the first tick after Brian signs it. Rows with an
    unknown ticket → `log warn`.
-4. Retry pending file moves (§8.1 step 3).
+4. Retry pending file moves (§8.1 step 3): create the ticket folder if submit couldn't; a `sys_folder_id` read from
+   the Sheet passes P1 first (§8.1.1). A ticket whose move fails waits an hour.
 5. Owner digest (at most hourly, §9): tickets with blank `sys_owner_notified_at`, requester messages with blank
    `sys_emailed_at`, held rows, drafts, `EMAIL_SIG` failures, lock count.
 6. Send pending `outbox` rows (budgets in §9).
@@ -695,9 +702,11 @@ The only text that reaches a requester besides fixed templates is `desk` message
 through the Sheets API, which never fires triggers; Brian's own edits in the Sheets UI do.
 - `setup()` installs an installable on-edit trigger for `onOwnerEdit` on this spreadsheet (needs `script.scriptapp`,
   already in the manifest; no new scope).
-- `onOwnerEdit(e)`: on `messages`, for each row `e.range` touches (any column) where `author` is `desk` (after
-  trim/lowercase) and `body` is non-empty, write `sys_approved_sig = sig(["desk", ticket, body])`; so any UI edit to
-  a `desk` row approves it as it then stands. On `tickets`, only when `e.range` covers `ready_note` or
+- `onOwnerEdit(e)` signs only when `e.user` is `OWNER_EMAIL` (F15; another editor or a withheld user signs nothing)
+  and `e.range` covers **exactly one data row** (B7 decision: a sort, fill or multi-row paste fires one edit event for
+  the whole range and would otherwise approve rows Brian never read; he approves one row at a time). On `messages`,
+  if that row's `author` is `desk` (after trim/lowercase) and `body` is non-empty, write `sys_approved_sig =
+  sig(["desk", ticket, body])`; so any single-row UI edit to a `desk` row approves it as it then stands. On `tickets`, only when `e.range` covers `ready_note` or
   `filament_cost`, write `sys_owner_sig = sig(["owner", n, ready_note, filament_cost])`. Other sheets and columns are
   ignored. It never sends anything itself and never writes `sys_*` cells other than these two.
 - How Brian approves a Lead draft: change its `author` cell from `draft` to `desk` (edit the body first if he wants).
@@ -711,8 +720,10 @@ through the Sheets API, which never fires triggers; Brian's own edits in the She
 ### 12.1 Manifest (`appsscript.json`)
 `"timeZone":"America/Chicago"`, `"runtimeVersion":"V8"`, `"webapp":{"executeAs":"USER_DEPLOYING","access":"ANYONE_ANONYMOUS"}`,
 `"oauthScopes"`: `spreadsheets.currentonly`, `drive.file`, `script.send_mail`, `script.external_request`,
-`script.scriptapp`, `userinfo.email` (all under `https://www.googleapis.com/auth/`). The code uses no `DriveApp` and
-no `GmailApp`. **Any change to this scope list needs a new `security-engineer` review first** (finding 14), including
+`script.scriptapp`, `userinfo.email` (all under `https://www.googleapis.com/auth/`), and
+`"dependencies":{"enabledAdvancedServices":[{"userSymbol":"Drive","serviceId":"drive","version":"v3"}]}` (F14: only so
+the Drive API is on for the script's project; added after the M2 security review). The code uses no `DriveApp`, no
+`GmailApp` and no `Drive.` advanced-service calls (a test checks; Drive goes through `drive.gs` REST). **Any change to this scope list needs a new `security-engineer` review first** (finding 14), including
 the §16 fallbacks: `spreadsheets` for `openById` (reaches every Sheet Brian has) and `script.container.ui` for the
 `onOpen` menu, which is added only if R1 shows the menu fails without it. Nothing security-relevant depends on the
 menu: approval uses the edit trigger (§11.2).
@@ -807,9 +818,12 @@ disposition and the task that owns each fix are in [`docs/tasks/print-desk.md`](
   the table's `setByKey(keyHeader, key, rowHint, values)` (tickets by `ticket`, uploads by `upload_id`, outbox by
   `id`): it uses the hint only if that row's key still matches, else re-finds the key, else writes nothing and logs
   `ROW_MOVED`. B7/B8 use the same helper.
-- **Outbox exactly-once (M1 review #2):** a sender claims a row `pending` → `sending` (claim time in `sent_at`)
+- **Outbox claim (M1 review #2):** a sender claims a row `pending` → `sending` (claim time in `sent_at`)
   under the script lock before calling `MailApp`; a `sending` claim older than 10 minutes (longer than any
-  execution) is treated as `pending` again. So the inline `created` send and `tick` can't both send a row.
+  execution) is treated as `pending` again. So the inline `created` send and `tick` can't both send a row. Delivery
+  is **at least once, not exactly once**: if an execution dies after `sendEmail` returns but before the row is
+  marked `sent`, the stale claim is retried and the email goes out twice. Rare (a crash in a few milliseconds'
+  window) and harmless (fixed templates).
 - **Observability:** `log` tab (codes and HTTP statuses only, no secrets/PII), `outbox` statuses, `INTERNAL` refs
   shown to users match `log` rows, the hourly digest (held rows, `EMAIL_SIG`, locks), Apps Script Executions page.
   `GET` health (liveness only) for a monitor (task D2 decides whether to add it).
@@ -854,7 +868,7 @@ disposition and the task that owns each fix are in [`docs/tasks/print-desk.md`](
 | CORS or redirect behaviour changes | low | page shows "desk unavailable"; exit = Cloudflare alternative (ADR 0001) |
 | `getActiveSpreadsheet()` unavailable under `currentonly` in a web app | low-med | `openById` with the `spreadsheets` scope (broader; new security review first, §12.1) |
 | Installable `onEdit` doesn't fire from the Sheets mobile apps (F13) | med | Brian approves from a computer; held rows listed in the digest |
-| Drive API not enabled for the script's default project (F14): `setup()` fails creating folders with HTTP 403 | low-med | Brian enables the Drive advanced service (Services + > Drive API v3) once, after a `security-engineer` check that the manifest's `oauthScopes` stay as in §12.1 |
+| Drive API not enabled for the script's default project (F14): `setup()` fails creating folders with HTTP 403 | low | The manifest already enables the Drive advanced service (§12.1). If `setup()` still stops with `HTTP 403`, Brian adds it once in the editor (Services + > Drive API > v3 > Add) and runs `setup` again; the scopes stay as in §12.1 (README step) |
 | `about.get` gives no `limit` (e.g. unlimited plan) | low | storage check logs and skips; the 100 MB/day cap still bounds growth |
 | Mail quota exhausted by a busy day | med | outbox defers; daily ticket cap |
 | Owner edits sys columns or renames headers | med | header-name mapping, fail-safe `SHEET_SCHEMA` log, owner guide |

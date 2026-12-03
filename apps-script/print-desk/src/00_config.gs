@@ -38,6 +38,19 @@ const LIMITS = {
   linkClosedDays: 60, // a ticket closed this long is TICKET_NOT_FOUND (§10, §11.1)
   mailReserve: 5, // requester mail only while the remaining quota is above this (§9)
   mailMaxAttempts: 5,
+  jobBudgetMs: 4 * 60 * 1000, // tick and daily stop starting new work after 4 minutes (§11; 6 min hard cap, F2)
+  jobClaimStaleMs: 7 * 60 * 1000, // a tick claim older than this belongs to a run that died (past the 6 min cap)
+  digestEveryMs: 60 * 60 * 1000, // owner digest at most once an hour (§9)
+  digestItemsMax: 25, // per digest section; the rest wait for the next digest
+  digestExcerptChars: 300,
+  purgeAfterDays: 60, // closed tickets' Drive folders are trashed 60 days after close (§11.1)
+  logKeepRows: 5000,
+  outboxKeepDays: 90,
+  storagePauseBytes: 2 * 1024 * 1024 * 1024, // pause uploads below 2 GB free (§11, finding 4)
+  storageResumeBytes: 2.5 * 1024 * 1024 * 1024, // and clear the pause at 2.5 GB free
+  uploadRowKeepDays: 7, // unattached purged upload rows are deleted after 7 days (I-START, §8.1.1)
+  retentionWarnDays: 300, // B10 (1-year blanking) must be live before a ticket is 365 days closed (§11.1)
+  attachRetryBackoffS: 60 * 60, // a ticket whose file move failed is retried at most hourly
 };
 
 /** Sender name on every email (§9). */
@@ -82,6 +95,8 @@ const PROP = {
   DAY_COUNTERS: 'DAY_COUNTERS',
   DESK_OPEN: 'DESK_OPEN',
   OWNER_DIGEST: 'OWNER_DIGEST',
+  TICK_RUNNING_AT: 'TICK_RUNNING_AT',
+  DIGEST_SEEN: 'DIGEST_SEEN',
 };
 
 /**
@@ -156,6 +171,7 @@ const LOG_LEVELS = ['info', 'warn', 'error'];
 const LOG_DETAIL_MAX = 500;
 
 const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
+const DRIVE_ABOUT_URL = 'https://www.googleapis.com/drive/v3/about';
 const DRIVE_UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files';
 const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
 const DRIVE_ROOT_NAME = 'Print Desk files';
