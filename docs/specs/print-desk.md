@@ -4,15 +4,15 @@
 - Status: draft for build (2026-12-03). Architecture: [`docs/architecture/print-desk.md`](../architecture/print-desk.md),
   ADR [`0001`](../adr/0001-print-desk-backend.md), tasks [`docs/tasks/print-desk.md`](../tasks/print-desk.md).
 - **Primary user: Brian and the people he gives the PIN to (confirmed by CEO via Lead, 2026-12-03).** Owner side:
-  Brian and his assistant AI, the Lead, which sweeps the inbox through its Google Sheets connector (this Sheet only)
-  and drafts replies that Brian approves.
+  Brian and his assistant AI, the Lead, which **reads** the Sheet about every 30 minutes and mirrors tickets into its
+  own daily print page for Brian; it never writes the Sheet (ADR 0002, 2026-12-03).
 
 ## Goal
 People without a Claude account can ask Brian for a free 3D print and follow it to pickup, from a private page on
-gnoshcodes.com, with no account and no password. Brian (and the Lead) run the queue from one Google Sheet.
+gnoshcodes.com, with no account and no password. Brian runs the queue from one Google Sheet; the Lead reads it.
 
 Example: Brian texts a neighbour the desk address and the PIN. She enters the PIN, asks for "Replacement dishwasher
-rack clip", attaches the STL and two photos, picks "white", and gets ticket #1009 with a private link by email. When
+rack clip", attaches the STL and two photos, picks "white", and gets ticket #1101 with a private link by email. When
 Brian sets the status to `printing` she gets an email; when it is `ready` the page shows a Ready banner with pickup
 notes.
 
@@ -53,7 +53,7 @@ Form
   1 ticket per email address, 100 MB of uploaded bytes (counted as they arrive), 100 replies, 10 replies per ticket.
   Uploads also pause when Brian's Drive has under 2 GB free (text-only requests still work).
 Ticket
-- **AC-9** On submit the person gets the next ticket number (first one #1009, never reused, no gaps from races;
+- **AC-9** On submit the person gets the next ticket number (first one #1101, never reused, no gaps from races;
   the Sheet is the only counter)
   and a private link of the form `.../ticket.html#<number>.<key>` with a 128-bit key. The link is shown on screen
   with a copy button and emailed.
@@ -72,19 +72,19 @@ Emails (to the requester, plain text, from Brian's Gmail)
   `Print desk #<n>`; bodies are fixed templates and contain no requester-written text (no title, name or notes),
   only the number, status, link and Brian's own text. An email whose address was changed in the Sheet after the
   ticket was created is not sent; Brian is told in the digest.
-- **AC-14** Status changes (by Brian or the Lead) and desk replies Brian approved are emailed within about 10
-  minutes. Emails that hit the daily quota are queued and sent the next day, not lost. Text the Lead wrote reaches
-  a requester only after Brian approves it in the Sheets UI (changes `draft` to `desk`); a `desk` row, `ready_note`
+- **AC-14** Status changes and desk replies Brian wrote are emailed within about 10
+  minutes. Emails that hit the daily quota are queued and sent the next day, not lost. Text the Lead proposes reaches
+  a requester only when Brian types or pastes it into the Sheet himself; a `desk` row, `ready_note`
   or `filament_cost` written or changed outside the Sheets UI is held, never shown or emailed, and listed in the
   digest. Desk replies over 2,000 characters, `ready_note` over 500 and `filament_cost` over 80 are held too.
 Owner side
 - **AC-15** Every ticket is a row in the "Print Desk inbox" Sheet; replies are rows in a `messages` tab; files are
-  in a private Drive folder per ticket. Brian or the Lead sets status from a dropdown and adds private notes with
-  author `note` (never shown or emailed). Brian replies with author `desk`, writes `ready_note` and `filament_cost`,
-  and downloads files from the ticket's folder link. The Lead writes only `draft` replies (never shown or emailed)
-  and `note` rows, proposes `ready_note` / `filament_cost` in a `note`, works from this Sheet only, and never opens
-  model files, photos or requester links (architecture §12.4).
-- **AC-16** Brian gets at most one digest email per hour listing new tickets, requester replies, Lead drafts and
+  in a private Drive folder per ticket. Only the app and Brian write the Sheet. Brian sets status from a dropdown,
+  adds private notes with author `note` (never shown or emailed), replies with author `desk`, writes `ready_note` and
+  `filament_cost`, and downloads files from the ticket's folder link. The Lead only reads the Sheet (about every 30
+  minutes), mirrors open tickets into its own daily print page with any proposed replies, never writes the Sheet,
+  never opens files, folders or links, and sends desk text only to Brian (architecture §12.4, ADR 0002).
+- **AC-16** Brian gets at most one digest email per hour listing new tickets, requester replies, `draft` rows and
   held text (can be turned off). Owner emails (digest, lockout, alerts) are capped at 15 a day, apart from the
   requester emails' budget.
 Privacy and retention
@@ -103,8 +103,8 @@ Private page
 ## Assumptions (made by the architect; reversible unless noted)
 1. Backend is a Google Apps Script web app bound to the "Print Desk inbox" Sheet (ADR 0001). Default direction,
    pending Brian's confirmation.
-2. Ticket numbers start at #1009 to continue the existing numbering. **Decided (2026-12-03): this Sheet is the only
-   ticket counter**; the earlier desk issues no more numbers.
+2. **Decided (Brian, 2026-12-03): ticket numbers start at #1101** (was #1009). This Sheet is the only ticket
+   counter; the earlier desk issues no more numbers.
 3. **Decided:** closed tickets' files go to Drive trash 60 days after close (auto-deleted 30 days later); unattached
    staging uploads are deleted permanently after 24 hours. Ticket rows (name, email, thread) are kept 1 year after
    close, then blanked (dated task B10).
@@ -118,6 +118,8 @@ Private page
    a short phrase.
 9. Security review S1 (2026-12-03) is folded into these ACs and the architecture; dispositions in
    `docs/tasks/print-desk.md`.
+10. **Decided (2026-12-03): the Lead reads the Sheet, never writes it (v1)** (ADR 0002). The Lead confirmed its
+    tools can read but not reliably write the Sheet. Resolves the M3 security block.
 
 ## Panels
 Brain Trust and Focus Group skipped: internal tool for the CEO and people he hands the PIN to, $0, reversible.
