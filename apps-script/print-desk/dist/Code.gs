@@ -69,6 +69,53 @@ const PALETTE = [
   'gold', 'clear',
 ];
 
+/**
+ * Sheet tabs and their headers, in the order setup() writes them (§5.2). Code finds columns by header
+ * name on every run, so columns may move but must never be renamed.
+ */
+const SHEET_SCHEMA = {
+  tickets: [
+    'ticket', 'status', 'kind', 'title', 'requester_name', 'requester_email', 'model_link', 'colors', 'color_note',
+    'quantity', 'size', 'need_by', 'notes', 'files', 'folder_url', 'filament_cost', 'ready_note', 'send_new_link',
+    'created_at', 'last_activity_at', 'sys_status_notified', 'sys_status_changed_at', 'sys_status_emails',
+    'sys_closed_at', 'sys_files_purged_at', 'sys_link_nonce', 'sys_session_id', 'sys_owner_notified_at',
+    'sys_folder_id',
+  ],
+  messages: ['ticket', 'author', 'body', 'created_at', 'sys_msg_id', 'sys_emailed_at'],
+  uploads: [
+    'upload_id', 'session_id', 'ticket', 'role', 'file_name', 'mime', 'size_declared', 'bytes_received', 'status',
+    'drive_file_id', 'created_at', 'sys_upload_uri',
+  ],
+  outbox: ['id', 'created_at', 'kind', 'ticket', 'ref', 'to', 'status', 'attempts', 'sent_at', 'last_error'],
+  log: ['at', 'level', 'action', 'ticket', 'code', 'detail'],
+};
+
+/**
+ * Columns setup() formats as plain text ('@'). Sheets otherwise parses typed-looking strings: "3/4" or
+ * "2026-12-20" become dates, "0042" becomes 42, "$1.40" becomes currency, and a hex id could become a number.
+ */
+const TEXT_COLUMNS = {
+  tickets: [
+    'status', 'kind', 'title', 'requester_name', 'requester_email', 'model_link', 'colors', 'color_note', 'size',
+    'need_by', 'notes', 'files', 'folder_url', 'filament_cost', 'ready_note', 'sys_status_notified',
+    'sys_status_emails', 'sys_link_nonce', 'sys_session_id', 'sys_folder_id',
+  ],
+  messages: ['author', 'body', 'sys_msg_id'],
+  uploads: ['upload_id', 'session_id', 'role', 'file_name', 'mime', 'status', 'drive_file_id', 'sys_upload_uri'],
+  outbox: ['id', 'kind', 'ref', 'to', 'status', 'last_error'],
+  log: ['level', 'action', 'code', 'detail'],
+};
+
+const LOG_FIELDS = ['level', 'action', 'ticket', 'code', 'detail'];
+const LOG_LEVELS = ['info', 'warn', 'error'];
+const LOG_DETAIL_MAX = 500;
+
+const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
+const DRIVE_UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files';
+const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
+const DRIVE_ROOT_NAME = 'Print Desk files';
+const DRIVE_STAGING_NAME = '_staging';
+
 /** Plain-English messages, safe to show; clients branch on the code only (§6.2). */
 const ERROR_MESSAGES = {
   BAD_REQUEST: "Something about that request wasn't right. Please reload the page and try again.",
@@ -86,7 +133,7 @@ const ERROR_MESSAGES = {
   UPLOAD_FAILED: 'That upload failed. Please add the file again.',
   UPLOAD_OFFSET: 'Resuming the upload.',
   UPLOAD_INCOMPLETE: "Some files didn't finish uploading. Please add them again.",
-  RATE_LIMITED: 'The desk is busy today. Please try again tomorrow.',
+  RATE_LIMITED: "You've reached today's limit. Please try again tomorrow.",
   TICKET_NOT_FOUND: "We couldn't find that ticket. Check the link.",
   TICKET_CLOSED: 'This ticket is closed for replies.',
   BUSY: 'The desk is busy. Please try again in a moment.',
@@ -174,10 +221,14 @@ function errorEnvelope_(code, extra) {
   return { ok: false, error: error };
 }
 
-/** Logs an unexpected exception with its ref (the ref is shown to the user so the two can be matched). */
+/**
+ * Logs an unexpected exception with its ref (the ref is shown to the user so the two can be matched).
+ * Only the ref and the error's type name: never the message or stack, which can carry URIs, addresses or
+ * input (§5.2).
+ */
 function reportInternal_(action, ref, err) {
-  const summary = (err && err.name ? err.name : 'Error') + ': ' + String(err && err.message ? err.message : err);
-  console.error('INTERNAL ' + ref + ' ' + action + ' ' + summary.slice(0, 300));
+  const name = err && /^[A-Za-z]{1,40}$/.test(String(err.name)) ? String(err.name) : 'Error';
+  console.error('INTERNAL ' + ref + ' ' + action + ' ' + name);
 }
 
 // ---- src/util.gs ----

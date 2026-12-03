@@ -2,6 +2,10 @@
 // Canned-response stub of the Print Desk API, served from contract/examples.json, so the frontend can
 // build against the contract before the backend exists. `npm run stub` -> http://localhost:8787/exec
 //
+// Also serves the desk pages from the same origin: open http://localhost:8787/ (redirects to the desk folder)
+// and add ?api=http://localhost:8787/exec. HTML is served with 'self' added to the CSP's connect-src (dev only,
+// see dev/static.mjs); the files on disk stay exactly as published.
+//
 // Behaves like the real web app where the frontend can tell:
 // - POST /exec answers 302 to a one-time GET URL (like script.googleusercontent.com), so the page must use
 //   fetch(..., {redirect: "follow"}); pass --no-redirect to answer directly.
@@ -16,13 +20,14 @@
 //   5. a non-empty hp -> <action>/BOT_CHECK
 //   6. the action's stub.default; a few defaults are dynamic (fresh expiresAt, uploadId, chunk progress,
 //      reply echo) so a whole flow works.
-// Set STUB_TICKET_PAGE_URL to replace https://gnoshcodes.com/desk-SLUG/ticket.html in answers (e.g. a local
-// ticket page). Set PORT to change the port.
+// Ticket links in answers point at this server's own ticket page (http://<host>/<desk>/ticket.html); set
+// STUB_TICKET_PAGE_URL to override. Set PORT to change the port.
 import http from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { findDeskName, serveDesk } from './static.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PLACEHOLDER_PAGE = 'https://gnoshcodes.com/desk-SLUG/ticket.html';
@@ -50,7 +55,9 @@ export function createStub({ redirect = true, ticketPageUrl = process.env.STUB_T
   const results = new Map();
   const uploads = new Map(); // uploadId -> { size, received }
 
-  const pageUrl = (text) => (ticketPageUrl ? text.split(PLACEHOLDER_PAGE).join(ticketPageUrl) : text);
+  const desk = findDeskName();
+  let pageBase = ticketPageUrl ?? null; // set per request from the Host header when not overridden
+  const pageUrl = (text) => (pageBase ? text.split(PLACEHOLDER_PAGE).join(pageBase) : text);
   const answer = (ex) => JSON.parse(pageUrl(JSON.stringify(ex.response)));
 
   function select(req, forcedId) {
@@ -144,6 +151,8 @@ export function createStub({ redirect = true, ticketPageUrl = process.env.STUB_T
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
+    if (!ticketPageUrl && desk && req.headers.host) pageBase = `http://${req.headers.host}/${desk}/ticket.html`;
+    if (serveDesk(req, res, url)) return;
     if (req.method === 'OPTIONS') {
       sendText(res, 405, 'No CORS preflight: send the body as Content-Type text/plain (like Apps Script).');
       return;

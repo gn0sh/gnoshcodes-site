@@ -5,6 +5,7 @@
     "Contract test: each example is replayed against src/ in the harness after setup() with PRINT_DESK_PIN=test-pin-000000 plus its `given` fixtures; {{placeholders}} in the request come from those fixtures; `rawBody` is sent as-is.",
     "Matching: same JSON shape and types everywhere; exact values for ok, error.code, error.message, error.scope and every path listed in `exact`.",
     "Stub selection, first match wins: (1) GET /__stub/next?id=<example id> queues a one-shot answer; (2) ?example=<id> on the /exec URL; (3) any request string equal to \"stub:<CASE>\" picks <action>/<CASE> (or */<CASE>); (4) `stub.when` field matches; (5) a non-empty hp picks <action>/BOT_CHECK; (6) the action's `stub.default`.",
+    "`replay: false` marks an example the v1 backend never produces (kept so clients handle it); the contract test skips its replay.",
     "Values here are fakes: the session, key, ids and timestamps are not real, and the only PIN is test-pin-000000."
   ],
   "examples": [
@@ -96,9 +97,9 @@
       "exact": []
     },
     {
-      "id": "health/open",
+      "id": "health/ok",
       "action": "health",
-      "title": "Gate open (also GET /exec)",
+      "title": "Liveness only (also GET /exec); says nothing about the gate",
       "request": {
         "v": 1,
         "action": "health"
@@ -107,8 +108,7 @@
         "ok": true,
         "data": {
           "service": "print-desk",
-          "v": 1,
-          "gate": "open"
+          "v": 1
         }
       },
       "exact": [
@@ -120,9 +120,9 @@
       "given": []
     },
     {
-      "id": "health/unavailable",
+      "id": "health/ok-locked",
       "action": "health",
-      "title": "Gate closed or locked (no reason given)",
+      "title": "Same answer while the gate is locked or closed (S1 finding 5)",
       "given": [
         "gate-locked"
       ],
@@ -134,8 +134,7 @@
         "ok": true,
         "data": {
           "service": "print-desk",
-          "v": 1,
-          "gate": "unavailable"
+          "v": 1
         }
       },
       "exact": [
@@ -249,6 +248,28 @@
         "v": 1,
         "action": "gate.unlock",
         "pin": "test-pin-000000",
+        "hp": ""
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "GATE_CLOSED",
+          "message": "The desk is closed right now."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "gate.unlock/GATE_CLOSED-weak-pin",
+      "action": "gate.unlock",
+      "title": "The PIN property is weak (e.g. 123456): the desk stays closed (S1 finding 7)",
+      "given": [
+        "pin-weak"
+      ],
+      "request": {
+        "v": 1,
+        "action": "gate.unlock",
+        "pin": "stub:GATE_CLOSED-weak-pin",
         "hp": ""
       },
       "response": {
@@ -482,7 +503,7 @@
         "ok": false,
         "error": {
           "code": "RATE_LIMITED",
-          "message": "The desk is busy today. Please try again tomorrow.",
+          "message": "You've reached today's limit. Please try again tomorrow.",
           "scope": "session"
         }
       },
@@ -508,7 +529,7 @@
         "ok": false,
         "error": {
           "code": "RATE_LIMITED",
-          "message": "The desk is busy today. Please try again tomorrow.",
+          "message": "You've reached today's limit. Please try again tomorrow.",
           "scope": "day"
         }
       },
@@ -768,6 +789,32 @@
         "error": {
           "code": "UPLOAD_FAILED",
           "message": "That upload failed. Please add the file again."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.chunk/BUSY",
+      "action": "upload.chunk",
+      "title": "Another chunk of this upload is in flight; retry once after 2 s",
+      "given": [
+        "session",
+        "upload-open:model",
+        "chunk-in-flight"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.chunk",
+        "session": "{{session}}",
+        "uploadId": "{{uploadId}}",
+        "offset": 0,
+        "data": "{{chunk0}}"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "BUSY",
+          "message": "The desk is busy. Please try again in a moment."
         }
       },
       "exact": []
@@ -1189,8 +1236,51 @@
         "ok": false,
         "error": {
           "code": "RATE_LIMITED",
-          "message": "The desk is busy today. Please try again tomorrow.",
+          "message": "You've reached today's limit. Please try again tomorrow.",
           "scope": "day"
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "submit/RATE_LIMITED-email",
+      "action": "submit",
+      "title": "This email address already has a ticket today",
+      "given": [
+        "session",
+        "upload-complete:model",
+        "email-ticket-today"
+      ],
+      "request": {
+        "v": 1,
+        "action": "submit",
+        "session": "{{session}}",
+        "hp": "",
+        "request": {
+          "kind": "new print",
+          "title": "Dishwasher rack clip",
+          "modelLink": "",
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "quantity": 2,
+          "size": "as designed",
+          "needBy": "2026-12-20",
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "email": "pat@example.com"
+        },
+        "uploads": [
+          "{{uploadId}}"
+        ]
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "RATE_LIMITED",
+          "message": "You've reached today's limit. Please try again tomorrow.",
+          "scope": "email"
         }
       },
       "exact": []
@@ -1444,9 +1534,9 @@
     {
       "id": "ticket.get/ok-files-removed",
       "action": "ticket.get",
-      "title": "Done and purged: files removed, no replies",
+      "title": "Reopened after its files were purged: files removed, replies still allowed",
       "given": [
-        "ticket:purged"
+        "ticket:purged-reopened"
       ],
       "request": {
         "v": 1,
@@ -1460,7 +1550,7 @@
           "ticket": 1012,
           "title": "Dishwasher rack clip",
           "kind": "new print",
-          "status": "done",
+          "status": "reviewing",
           "statusChangedAt": "2026-12-04T16:20:00Z",
           "createdAt": "2026-12-03T15:00:30Z",
           "needBy": "2026-12-20",
@@ -1478,7 +1568,7 @@
           "filamentCost": null,
           "files": [],
           "filesRemoved": true,
-          "canReply": false,
+          "canReply": true,
           "messages": [
             {
               "id": "3f2b8c1e-6a4d-4e2f-9b7a-1c0d2e3f4a5b",
@@ -1519,6 +1609,51 @@
         "action": "ticket.get",
         "ticket": "{{ticket}}",
         "key": "stub:TICKET_NOT_FOUND"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "TICKET_NOT_FOUND",
+          "message": "We couldn't find that ticket. Check the link."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "ticket.get/TICKET_NOT_FOUND-closed-60-days",
+      "action": "ticket.get",
+      "title": "Right key, but done/cancelled for 60 days or more",
+      "given": [
+        "ticket:closed-60-days"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.get",
+        "ticket": "{{ticket}}",
+        "key": "{{key}}"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "TICKET_NOT_FOUND",
+          "message": "We couldn't find that ticket. Check the link."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "ticket.get/TICKET_NOT_FOUND-blank-nonce",
+      "action": "ticket.get",
+      "title": "sys_link_nonce cleared in the Sheet: the old key no longer opens it",
+      "given": [
+        "ticket:printing",
+        "nonce-blanked"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.get",
+        "ticket": "{{ticket}}",
+        "key": "{{key}}"
       },
       "response": {
         "ok": false,
@@ -1651,12 +1786,36 @@
       "exact": []
     },
     {
+      "id": "ticket.reply/TICKET_NOT_FOUND-beats-bot-check",
+      "action": "ticket.reply",
+      "title": "The key is checked first: a wrong key with a filled honeypot is still TICKET_NOT_FOUND",
+      "given": [
+        "ticket:printing"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.reply",
+        "ticket": "{{ticket}}",
+        "key": "stub:TICKET_NOT_FOUND",
+        "body": "Hello",
+        "clientMsgId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "hp": "x"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "TICKET_NOT_FOUND",
+          "message": "We couldn't find that ticket. Check the link."
+        }
+      },
+      "exact": []
+    },
+    {
       "id": "ticket.reply/TICKET_CLOSED",
       "action": "ticket.reply",
-      "title": "Files purged: read-only; hide the reply box",
-      "given": [
-        "ticket:purged"
-      ],
+      "title": "Not produced in v1 (§6 change 5); kept so clients still hide the reply box if it ever comes",
+      "replay": false,
+      "given": [],
       "request": {
         "v": 1,
         "action": "ticket.reply",
@@ -1696,7 +1855,7 @@
         "ok": false,
         "error": {
           "code": "RATE_LIMITED",
-          "message": "The desk is busy today. Please try again tomorrow.",
+          "message": "You've reached today's limit. Please try again tomorrow.",
           "scope": "ticket"
         }
       },
@@ -1723,7 +1882,7 @@
         "ok": false,
         "error": {
           "code": "RATE_LIMITED",
-          "message": "The desk is busy today. Please try again tomorrow.",
+          "message": "You've reached today's limit. Please try again tomorrow.",
           "scope": "day"
         }
       },

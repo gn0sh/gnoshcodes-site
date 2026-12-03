@@ -66,6 +66,16 @@ export function createHarness(opts = {}) {
     return f;
   };
 
+  function locate(sheetName, col) {
+    const sheet = sheets.ss.getSheetByName(sheetName);
+    if (!sheet) throw new Error(`harness: no tab ${sheetName}`);
+    if (typeof col === 'number') return { sheet, colNumber: col };
+    const headers = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getValues()[0].map(String);
+    const i = headers.indexOf(col);
+    if (i < 0) throw new Error(`harness: no header ${col} in ${sheetName}`);
+    return { sheet, colNumber: i + 1 };
+  }
+
   function wrapResponse(output) {
     if (!output || typeof output.getContent !== 'function') throw new Error('harness: handler did not return a TextOutput');
     return { mime: output.getMimeType(), body: JSON.parse(output.getContent()) };
@@ -106,6 +116,43 @@ export function createHarness(opts = {}) {
     },
     sheet(name) {
       return sheets.ss.getSheetByName(name);
+    },
+    /**
+     * Brian typing into a cell in the Sheets UI: the value is stored like typed input, then every installable
+     * on-edit trigger fires with an edit event (F11). `col` may be a header name from row 1.
+     */
+    uiEdit(sheetName, row, col, value) {
+      const { sheet, colNumber } = locate(sheetName, col);
+      const range = sheet.getRange(row, colNumber);
+      const oldValue = range.getValue();
+      range.setValue(value);
+      const e = {
+        authMode: 'FULL',
+        range,
+        source: sheets.ss,
+        value: typeof value === 'string' ? value : String(value),
+        oldValue: oldValue === '' ? undefined : String(oldValue),
+        user: { getEmail: () => OWNER_EMAIL },
+      };
+      for (const t of script.state.triggers) {
+        if (t.spec.type !== 'onEdit') continue;
+        e.triggerUid = t.getUniqueId();
+        fn(t.getHandlerFunction())(e);
+      }
+      return e;
+    },
+    /** The Lead's connector writing through the Sheets API: same cell write, and no trigger fires (F11). */
+    apiWrite(sheetName, row, col, value) {
+      const { sheet, colNumber } = locate(sheetName, col);
+      sheet.getRange(row, colNumber).setValue(value);
+    },
+    /** Appends a row through the Sheets API (Lead-style), values keyed by header; no trigger fires. */
+    apiAppend(sheetName, record) {
+      const sheet = sheets.ss.getSheetByName(sheetName);
+      const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(String);
+      const row = headers.map((h) => (h in record ? record[h] : ''));
+      sheet.appendRow(row);
+      return sheet.getLastRow();
     },
     /** Every row of a tab as header-keyed objects. */
     rows(name) {

@@ -1,7 +1,13 @@
 // dev/stub.mjs answers every example in contract/examples.json, over real HTTP with the redirect hop.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { createStub } from '../dev/stub.mjs';
+import { findDeskName, injectDevCsp, REPO_ROOT } from '../dev/static.mjs';
+
+const DESK = findDeskName();
+const PLACEHOLDER_PAGE = 'https://gnoshcodes.com/desk-SLUG/ticket.html';
 
 async function withStub(fn, opts = {}) {
   const { server, examples } = createStub(opts);
@@ -24,13 +30,15 @@ const post = (url, body) =>
 
 test('every example is served by id, through a 302 to a one-time GET', async () => {
   await withStub(async (base, examples) => {
+    const page = DESK ? `${base}/${DESK}/ticket.html` : PLACEHOLDER_PAGE;
     for (const ex of examples) {
       const body = ex.rawBody ?? ex.request;
       const res = await post(`${base}/exec?example=${encodeURIComponent(ex.id)}`, body === '{{oversize}}' ? '{}' : body);
       assert.equal(res.status, 200, ex.id);
       assert.ok(res.redirected, `${ex.id}: answered through a redirect`);
       assert.equal(res.headers.get('access-control-allow-origin'), '*');
-      assert.deepEqual(await res.json(), ex.response, ex.id);
+      const expected = JSON.parse(JSON.stringify(ex.response).split(PLACEHOLDER_PAGE).join(page));
+      assert.deepEqual(await res.json(), expected, ex.id);
     }
   });
 });
@@ -96,4 +104,53 @@ test('STUB_TICKET_PAGE_URL rewrites the ticket link; --no-redirect answers direc
     },
     { redirect: false, ticketPageUrl: 'http://localhost:9000/ticket.html' },
   );
+});
+
+const CONNECT_SRC = /connect-src ([^;"]*)/;
+
+test("dev only: the stub serves the desk pages with 'self' in connect-src; the published files stay exact", { skip: !DESK && 'no desk folder yet' }, async () => {
+  await withStub(async (base) => {
+    for (const page of ['index.html', 'ticket.html']) {
+      const onDisk = readFileSync(join(REPO_ROOT, DESK, page), 'utf8');
+      assert.ok(!CONNECT_SRC.exec(onDisk)[1].includes("'self'"), `${page} on disk must not list 'self' (published as is)`);
+      const res = await fetch(`${base}/${DESK}/${page}`);
+      assert.equal(res.status, 200);
+      const served = await res.text();
+      assert.ok(CONNECT_SRC.exec(served)[1].startsWith("'self' "), `${page} served by the dev stub gets 'self'`);
+      assert.equal(served, injectDevCsp(onDisk));
+      assert.equal(served.replace("connect-src 'self' ", 'connect-src '), onDisk, 'nothing else changes');
+    }
+    assert.equal((await fetch(`${base}/${DESK}/js/api.js`)).headers.get('content-type'), 'text/javascript; charset=utf-8');
+    assert.equal((await fetch(`${base}/tokens.css`)).status, 200);
+    assert.equal((await fetch(`${base}/${DESK}/%2e%2e/README.md`)).status, 404, 'nothing outside the desk folder');
+    assert.equal((await fetch(`${base}/index.html`)).status, 404, 'site pages are not served');
+    const home = await fetch(`${base}/`, { redirect: 'manual' });
+    assert.equal(home.headers.get('location'), `/${DESK}/`);
+    const submit = await (await post(`${base}/exec?example=submit/ok`, {})).json();
+    assert.ok(submit.data.url.startsWith(`${base}/${DESK}/ticket.html#1009.`), 'ticket link points at the local page');
+  });
+});
+
+test('injectDevCsp is used only by the dev servers', () => {
+  const users = [];
+  const walk = (dir) => {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      if (['.git', 'node_modules', '.claude'].includes(ent.name)) continue;
+      const p = join(dir, ent.name);
+      if (ent.isDirectory()) walk(p);
+      else if (/\.(m?js|gs|html)$/.test(ent.name) && readFileSync(p, 'utf8').includes('injectDevCsp')) users.push(relative(REPO_ROOT, p));
+    }
+  };
+  walk(REPO_ROOT);
+  const allowed = /^apps-script\/print-desk\/(dev\/[a-z]+\.mjs|test\/stub\.test\.mjs)$/;
+  assert.deepEqual(users.filter((p) => !allowed.test(p)), []);
+  assert.ok(users.includes('apps-script/print-desk/dev/static.mjs'));
+});
+
+test("injectDevCsp adds 'self' once and touches nothing else", () => {
+  const html = `<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://a.example; img-src 'self'">`;
+  const once = injectDevCsp(html);
+  assert.equal(once, html.replace('connect-src https', "connect-src 'self' https"));
+  assert.equal(injectDevCsp(once), once);
+  assert.equal(injectDevCsp('<p>connect-src x</p>'), '<p>connect-src x</p>');
 });

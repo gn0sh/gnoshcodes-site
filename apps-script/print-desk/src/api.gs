@@ -78,8 +78,12 @@ function errorEnvelope_(code, extra) {
   return { ok: false, error: error };
 }
 
-/** Logs an unexpected exception with its ref (the ref is shown to the user so the two can be matched). */
+/**
+ * Logs an unexpected exception with its ref (the ref is shown to the user so the two can be matched).
+ * Only the ref and the error's type name: never the message or stack, which can carry URIs, addresses or
+ * input (§5.2).
+ */
 function reportInternal_(action, ref, err) {
-  const summary = (err && err.name ? err.name : 'Error') + ': ' + String(err && err.message ? err.message : err);
-  console.error('INTERNAL ' + ref + ' ' + action + ' ' + summary.slice(0, 300));
+  const name = err && /^[A-Za-z]{1,40}$/.test(String(err.name)) ? String(err.name) : 'Error';
+  console.error('INTERNAL ' + ref + ' ' + action + ' ' + name);
 }

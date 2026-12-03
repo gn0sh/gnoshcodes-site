@@ -29,6 +29,8 @@ function pickFields(obj, fields) {
 
 export function createDrive({ clock, token, ownerEmail = 'owner@example.com' }) {
   const files = new Map();
+  // Drive storage for `about` (F12): 15 GB account, `otherUsage` stands for Gmail/Photos; limit null = unlimited.
+  const storage = { limit: 15 * 1024 ** 3, otherUsage: 0 };
   const sessions = new Map();
   const failures = [];
   const requests = [];
@@ -87,10 +89,13 @@ export function createDrive({ clock, token, ownerEmail = 'owner@example.com' }) 
     const u = new URL(url);
     const q = u.searchParams;
     const auth = headers.authorization ?? headers.Authorization;
-    if (auth !== `Bearer ${token}`) return apiError(401, 'Invalid Credentials');
+    const sessionPut = method === 'PUT' && url.startsWith(UPLOAD_URL) && q.get('upload_id');
+    // The session URI is its own credential (§8.1): chunk PUTs need no token; everything else does.
+    if (!sessionPut && auth !== `Bearer ${token}`) return apiError(401, 'Invalid Credentials');
+    if (sessionPut && auth !== undefined && auth !== `Bearer ${token}`) return apiError(401, 'Invalid Credentials');
 
     // Resumable session chunk PUTs.
-    if (method === 'PUT' && url.startsWith(UPLOAD_URL) && q.get('upload_id')) {
+    if (sessionPut) {
       const s = sessions.get(q.get('upload_id'));
       if (!s || clock.now() - s.createdAt > WEEK_MS) return apiError(404, 'upload session not found or expired');
       if (s.done) return json(200, pickFields(view(files.get(s.fileId)), 'kind,id,name,mimeType'));
@@ -126,6 +131,13 @@ export function createDrive({ clock, token, ownerEmail = 'owner@example.com' }) 
       return { status: 200, headers: { Location: `${UPLOAD_URL}?uploadType=resumable&upload_id=${id}` }, body: '' };
     }
 
+    if (method === 'GET' && u.pathname === '/drive/v3/about') {
+      if (!/storageQuota/.test(q.get('fields') ?? '')) return apiError(400, 'harness: ask for fields=storageQuota');
+      const usage = [...files.values()].reduce((n, f) => n + f.bytes.length, 0) + storage.otherUsage;
+      const quota = { usage: String(usage), usageInDriveTrash: String([...files.values()].filter((f) => f.trashed).reduce((n, f) => n + f.bytes.length, 0)) };
+      if (storage.limit !== null) quota.limit = String(storage.limit);
+      return json(200, { storageQuota: quota });
+    }
     if (!url.startsWith(FILES_URL)) return apiError(404, `harness: no fake for ${method} ${u.origin}${u.pathname}`);
     const rest = u.pathname.slice('/drive/v3/files'.length).split('/').filter(Boolean);
 
@@ -181,6 +193,7 @@ export function createDrive({ clock, token, ownerEmail = 'owner@example.com' }) 
     files,
     sessions,
     requests,
+    storage,
     failNext(spec) {
       failures.push({ times: 1, status: 500, body: { error: { code: 500, message: 'Backend Error' } }, ...spec });
     },
@@ -191,7 +204,7 @@ export function createDrive({ clock, token, ownerEmail = 'owner@example.com' }) 
     view: (id) => (files.has(id) ? view(files.get(id)) : null),
     bytes: (id) => (files.has(id) ? Buffer.from(files.get(id).bytes) : null),
     request(method, url, headers, payload) {
-      requests.push({ method, url, at: clock.now(), bytes: payload.length });
+      requests.push({ method, url, at: clock.now(), bytes: payload.length, authorization: 'authorization' in headers });
       const fail = takeFailure(method, url);
       if (fail) {
         if (fail.throws) throw new Error(fail.throws);

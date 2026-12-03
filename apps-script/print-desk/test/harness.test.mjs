@@ -174,6 +174,55 @@ test('UrlFetchApp refuses to silently follow a Drive 308 (§8.1 needs followRedi
   );
 });
 
+test('fake Drive (S1): session PUTs need no token, 308 carries Range, about reports storage, DELETE', () => {
+  const h = createHarness({ sources: tiny });
+  h.run(`var uri = UrlFetchApp.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', {
+    method: 'post', headers: {Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), 'X-Upload-Content-Length': '262154'},
+    payload: '{}'}).getHeaders().Location;
+    var chunk = []; for (var i = 0; i < 262144; i++) chunk.push(1);
+    var r = UrlFetchApp.fetch(uri, {method: 'put', payload: chunk, followRedirects: false, muteHttpExceptions: true,
+      headers: {'Content-Range': 'bytes 0-262143/262154'}});`);
+  assert.equal(h.run('r.getResponseCode()'), 308);
+  assert.equal(h.run('r.getHeaders().Range'), 'bytes=0-262143');
+  assert.equal(h.drive.requests.at(-1).authorization, false, 'request log shows no Authorization header');
+  const about = JSON.parse(
+    h.run(`UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/about?fields=storageQuota', {headers:
+      {Authorization: 'Bearer ' + ScriptApp.getOAuthToken()}}).getContentText()`),
+  );
+  assert.equal(about.storageQuota.limit, String(15 * 1024 ** 3));
+  h.drive.storage.limit = null;
+  assert.equal(
+    JSON.parse(h.run(`UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/about?fields=storageQuota', {headers:
+      {Authorization: 'Bearer ' + ScriptApp.getOAuthToken()}}).getContentText()`)).storageQuota.limit,
+    undefined,
+  );
+  const id = h.drive.seedFile({ name: 'x' }, [1, 2, 3]);
+  assert.equal(
+    h.run(`UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/${id}', {method: 'delete', headers:
+      {Authorization: 'Bearer ' + ScriptApp.getOAuthToken()}}).getResponseCode()`),
+    204,
+  );
+  assert.equal(h.drive.view(id), null);
+});
+
+test('uiEdit fires installable on-edit triggers; apiWrite (Lead-style) does not (F11)', () => {
+  const h = createHarness({
+    sources: [{ name: 'zz.gs', code: 'var edits = []; function onOwnerEdit(e) { edits.push(e.range.getA1Notation() + "=" + e.value); }' }],
+  });
+  const s = h.ss.insertSheet('messages');
+  s.appendRow(['ticket', 'author', 'body']);
+  h.run("ScriptApp.newTrigger('onOwnerEdit').forSpreadsheet(SpreadsheetApp.getActiveSpreadsheet()).onEdit().create()");
+  assert.equal(h.script.state.triggers[0].getEventType(), 'ON_EDIT');
+  h.apiWrite('messages', 2, 'author', 'draft');
+  assert.equal(h.run('edits.length'), 0);
+  h.uiEdit('messages', 2, 'author', 'desk');
+  assert.deepEqual(JSON.parse(h.run('JSON.stringify(edits)')), ['B2=desk']);
+  assert.equal(s.getRange(2, 2).getValue(), 'desk');
+  const row = h.apiAppend('messages', { ticket: 1009, author: 'note', body: 'hi' });
+  assert.equal(row, 3);
+  assert.equal(h.run('edits.length'), 1);
+});
+
 test('ScriptApp triggers and ContentService', () => {
   const h = createHarness({ sources: tiny });
   h.run("ScriptApp.newTrigger('tick').timeBased().everyMinutes(5).create()");

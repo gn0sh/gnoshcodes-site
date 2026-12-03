@@ -104,6 +104,10 @@ for (const ex of examples) {
   const probe = createHarness();
   const missingGivens = ex.given.filter((g) => !(g in GIVENS));
   let todo = false;
+  if (ex.replay === false) {
+    test(`replay ${ex.id}`, { skip: 'replay:false (not produced by the v1 backend)' }, () => {});
+    continue;
+  }
   if (!handlerReady(probe)) todo = `action ${ex.action} not implemented yet`;
   else if (missingGivens.length) todo = `fixture(s) not written yet: ${missingGivens.join(', ')}`;
 

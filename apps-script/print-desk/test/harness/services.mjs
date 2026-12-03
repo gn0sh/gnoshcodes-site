@@ -226,14 +226,15 @@ const VALID_MINUTES = new Set([1, 5, 10, 15, 30]);
 
 export function createScriptApp({ token = 'test-oauth-token' } = {}) {
   const state = { triggers: [], nextId: 1, tokenCalls: 0 };
-  const makeTrigger = (handler, spec) => {
+  const makeTrigger = (handler, spec, eventType = 'CLOCK', source = 'CLOCK') => {
     const id = `trigger-${state.nextId++}`;
     const t = {
       spec,
       getHandlerFunction: () => handler,
       getUniqueId: () => id,
-      getEventType: () => 'CLOCK',
-      getTriggerSource: () => 'CLOCK',
+      getEventType: () => eventType,
+      getTriggerSource: () => source,
+      getTriggerSourceId: () => spec.spreadsheet ?? null,
     };
     state.triggers.push(t);
     return t;
@@ -281,7 +282,17 @@ export function createScriptApp({ token = 'test-oauth-token' } = {}) {
       state.tokenCalls += 1;
       return token;
     },
-    newTrigger: (handler) => ({ timeBased: () => clockBuilder(handler) }),
+    newTrigger: (handler) => ({
+      timeBased: () => clockBuilder(handler),
+      forSpreadsheet: (ss) => ({
+        onEdit: () => ({
+          create() {
+            if (state.triggers.length >= 20) throw new Error('This script has too many triggers.');
+            return makeTrigger(handler, { handler, type: 'onEdit', spreadsheet: ss.getId() }, 'ON_EDIT', 'SPREADSHEETS');
+          },
+        }),
+      }),
+    }),
     getProjectTriggers: () => state.triggers.slice(),
     deleteTrigger: (t) => {
       state.triggers = state.triggers.filter((x) => x.getUniqueId() !== t.getUniqueId());
