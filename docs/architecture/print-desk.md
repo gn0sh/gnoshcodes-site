@@ -341,15 +341,23 @@ zero-width and bidi controls; regex `\p{Cf}`) removed, trimmed. Same rule for ow
 ## 7. Gate, lockout and sessions
 `gate.unlock`, under the script lock (`tryLock(10000)`, else `BUSY`):
 1. `hp` non-empty → `BOT_CHECK`.
-2. PIN property missing, shorter than 6, or `DESK_OPEN=false` → `GATE_CLOSED`.
+2. PIN property missing, shorter than 6, weak, or `DESK_OPEN=false` → `GATE_CLOSED`. **Weak** (compared lowercased,
+   after trim): one repeated character (`111111`, `aaaaaaaa`); a run of consecutive ascending or descending digits or
+   letters (`123456`, `987654`, `abcdef`); a repeat of a 1-3 character block (`121212`, `123123`); or in the built-in
+   list of ~100 common PINs and passwords in `00_config.gs` (`112233`, `password`, `qwerty`, `letmein`…). Brian sees
+   the desk closed and the README says why; 8+ characters or a short phrase is recommended (§12.3).
 3. `now < GATE_LOCKED_UNTIL` → `GATE_LOCKED` (even for the right PIN).
 4. Compare `SHA-256(input)` with `SHA-256(PRINT_DESK_PIN)` in constant time (input trimmed, NFC).
 5. Wrong: push `now` into `GATE_FAILS` (drop entries older than 15 min). If 5 or more: set `GATE_LOCKED_UNTIL = now +
-   1 h`, clear `GATE_FAILS`, queue one `lockout` email to `OWNER_EMAIL` (uses the quota reserve). Return `PIN_WRONG`.
+   1 h`, clear `GATE_FAILS`, and queue a `lockout` email to `OWNER_EMAIL` **only if** `GATE_LOCK_MAILED_AT` is blank
+   or older than 24 h (then set it). Repeat locks within 24 h are only logged; the next digest counts them. Return
+   `PIN_WRONG`.
 6. Right: clear `GATE_FAILS`; issue a session.
 
 Throughput for an attacker: at most 5 guesses per 75 minutes, about 96 a day; a 6-digit PIN takes ~14 years on
-average. The cost is that anyone can lock the gate (§13).
+average. The cost is that anyone can lock the gate (§13). **A lock never ends issued sessions:** session checks
+(`upload.*`, `submit`) don't look at `GATE_LOCKED_UNTIL`, so a person already past the gate finishes their request
+(test required). Lockout is a DoS on new visitors only, accepted (ADR 0001).
 
 **Session token** `v1.<payload>.<sig>`: `payload` = base64url(JSON `{"sid":"<32 hex>","iat":<s>,"exp":<iat+7200>}`),
 `sig` = base64url(HMAC-SHA256(payload, key)), `key` = `HMAC_SECRET + "|" + hex(SHA-256(PRINT_DESK_PIN))`.
@@ -363,17 +371,26 @@ fake it. The page also keeps a client-side timer only for UX.
 
 ## 8. Uploads
 ### 8.1 Flow
-1. `upload.start`: check session, role, extension (§8.3), `size` (1 byte to role max), per-session and daily caps
-   (`DAY_COUNTERS.uploadBytes += size` under the lock). Start a Drive resumable session in `_staging` with
-   `X-Upload-Content-Type` and `X-Upload-Content-Length = size`. Append an `uploads` row (`open`, URI in
-   `sys_upload_uri`).
-2. `upload.chunk`: find the row by `upload_id` and `session_id`. `offset` must equal `bytes_received`. Decode base64
-   (`Utilities.base64Decode`); length must be `chunkSize` unless `offset + len == size`; never beyond `size`.
-   At `offset == 0` run the magic-byte check (§8.3) first; on failure mark `failed`, don't forward. `PUT` the bytes to
-   the URI with `Content-Range: bytes <offset>-<offset+len-1>/<size>`, `followRedirects:false`,
-   `muteHttpExceptions:true`. `308` → update `bytes_received`. `200/201` → read the file id, `GET
-   files/<id>?fields=size`, require `size == size_declared`, mark `complete`, clear the URI. Anything else → `failed`,
-   `UPLOAD_FAILED`.
+1. `upload.start`: check session, role, extension (§8.3), `size` (1 byte to role max), per-session caps, and
+   `UPLOADS_PAUSED` unset and `DAY_COUNTERS.uploadBytes + size ≤ LIMIT_UPLOAD_MB_PER_DAY` (else
+   `RATE_LIMITED{scope:"day"}`). Nothing is added to the day counter here (declared sizes must not burn the cap).
+   Start a Drive resumable session in `_staging` with `X-Upload-Content-Type` and `X-Upload-Content-Length = size`.
+   The returned URI must start with `https://www.googleapis.com/upload/drive/v3/files?` and contain
+   `upload_id=` (else `UPLOAD_FAILED`); store it in Script Properties `UPLOAD_URI_<uploadId>`, never in the Sheet.
+   Append an `uploads` row (`open`).
+2. `upload.chunk`: find the row by `upload_id` and `session_id`. **Per-upload mutex:** under the script lock, if
+   `CacheService` holds `inflight:<uploadId>` → `BUSY`; else put it (TTL 120 s) and release the lock. `offset` must
+   equal `bytes_received`. Decode base64 (`Utilities.base64Decode`); length must be `chunkSize` unless
+   `offset + len == size`; never beyond `size`. At `offset == 0` run the magic-byte check (§8.3) first; on failure
+   mark `failed`, don't forward. Re-check the URI prefix, then `PUT` the bytes to it with
+   `Content-Range: bytes <offset>-<offset+len-1>/<size>`, `followRedirects:false`, `muteHttpExceptions:true` and
+   **no `Authorization` header** (the session URI is its own credential, so a bad URI never receives Brian's token).
+   `308` → `bytes_received` = end of Drive's `Range: bytes=0-<last>` header + 1 (no `Range` = 0), never the client's
+   numbers. `200/201` → read the file id, `GET files/<id>?fields=size` (this call does carry the token), require
+   `size == size_declared`, mark `complete`, delete the URI property. Anything else → `failed`, delete the URI
+   property, `UPLOAD_FAILED`. Under the lock: `DAY_COUNTERS.uploadBytes += len` for bytes Drive accepted, then delete
+   `inflight:<uploadId>`. An upload that passed `upload.start` may finish even if the day cap is reached meanwhile
+   (overshoot ≤ one session's 40 MB).
 3. `submit` lists the upload ids; each must be `complete` and owned by the session. After the ticket row is written
    (§10), the files are moved from `_staging` to the ticket folder (`PATCH files/<id>?addParents=…&removeParents=…`)
    and renamed (§5.4), rows become `attached`. A move that fails is retried by `tick` (rows with `ticket` set and
@@ -381,7 +398,8 @@ fake it. The page also keeps a client-side timer only for UX.
 
 ### 8.2 Sizes
 `chunkSize` 4,194,304 (16 × 256 KiB, F7); one POST is ≤ ~5.6 MB of base64 plus JSON. A 25 MB model is 7 calls.
-Model cap 26,214,400 bytes; photo cap 2,621,440 bytes (the browser targets ≤ 2,000,000).
+Model cap 26,214,400 bytes; photo cap 2,621,440 bytes (the browser targets ≤ 2,000,000). Day cap 100 MB of received
+bytes (`LIMIT_UPLOAD_MB_PER_DAY`), about four full-size models; Brian can raise it.
 
 ### 8.3 Type checks (extension and first bytes must agree)
 | Role | Extensions | First-bytes rule |
@@ -399,37 +417,68 @@ force the lowercased checked extension.
 
 ## 9. Emails
 All plain text, `MailApp.sendEmail({to, subject, body, name:"gnoshcodes print desk", replyTo: OWNER_EMAIL})`.
-Subject: `Print desk #<n>: <title, first 60 chars, CR/LF removed>`. Every requester email contains the ticket link
-(recomputed from `LINK_SECRET` and `sys_link_nonce` at send time), "Keep this link private: anyone with it can see
-your ticket.", and the footer "gnoshcodes doesn't charge for 3D prints."
+**No requester-written text ever goes into an email to a requester** (finding 3: otherwise a PIN holder could send
+text of their choice from Brian's Gmail to any address). Subject is exactly `Print desk #<n>` for every requester
+email. Bodies are fixed templates filled only with: the ticket number, the status word, the ticket link (recomputed
+from `LINK_SECRET` and `sys_link_nonce` at send time), and Brian's signed text (a `desk` body or `ready_note`, §11.2).
+No title, name, notes or file names. Every requester email ends with "Keep this link private: anyone with it can see
+your ticket." and "gnoshcodes doesn't charge for 3D prints."
 
-| Kind | When | To | Body |
+**Recipient check (finding 6).** Before any requester email (`created`, `printing`, `ready`, `reply`, `new_link`) the
+sender recomputes `sig(["email", n, lower(requester_email)])` and compares it in constant time with
+`sys_email_sig`. Mismatch or blank: send nothing, mark the outbox row `failed` with `last_error = EMAIL_SIG`, `log
+error EMAIL_SIG`, and add it to the next digest ("ticket #n's email was changed in the Sheet; nothing was sent").
+The `outbox.to` column is filled at send time from the verified cell, never trusted from the outbox row.
+
+| Kind | When | To | Body (template) |
 |---|---|---|---|
-| `created` | `submit`, sent inline after the lock is released; queued if it fails | requester | number, title, link, "we'll email you when it's printing and when it's ready" |
-| `printing` | tick sees status `printing` not yet in `sys_status_emails` | requester | "#n is printing now" + link |
-| `ready` | same for `ready` | requester | "#n is ready" + `ready_note` + link |
-| `reply` | tick finds a `desk` message with blank `sys_emailed_at` | requester | the reply text + link |
-| `new_link` | tick finds `send_new_link` ticked | requester | new link, "your old link no longer works" |
-| `owner_digest` | end of a tick with new tickets or requester replies, if `OWNER_DIGEST≠off` | owner | list: number, kind, title, folder link, reply excerpts (300 chars); the Sheet URL. No link keys |
-| `lockout` | gate locks | owner | lock time, how to unlock and change the PIN |
+| `created` | `submit`, sent inline after the lock is released; queued if it fails | requester | "Your print request is ticket #n." + link + "We'll email you when it's printing and when it's ready." |
+| `printing` | tick sees status `printing` not yet in `sys_status_emails` | requester | "Ticket #n is printing now." + link |
+| `ready` | same for `ready` | requester | "Ticket #n is ready." + signed `ready_note` (omitted if unsigned or over cap) + link |
+| `reply` | tick finds a signed `desk` message with blank `sys_emailed_at` (§11.2) | requester | "New message on ticket #n:" + the signed desk body (≤ 2,000 chars) + link |
+| `new_link` | tick finds `send_new_link` ticked | requester | "Here is a new link to ticket #n. Your old link no longer works." + link |
+| `owner_digest` | tick, at most once an hour (`LAST_DIGEST_AT`), when there is something to report, if `OWNER_DIGEST≠off` | owner | new tickets (number, kind, title, folder link), requester reply excerpts (300 chars), held desk rows and owner text, `EMAIL_SIG` failures, lock count since the last digest; the Sheet URL. No link keys. Requester text is quoted and labelled "from the requester" |
+| `lockout` | gate locks and no `lockout` email in the last 24 h (§7) | owner | lock time, how to unlock and change the PIN |
 
-**Outbox and quota.** Every email is an `outbox` row. Sending: if `MailApp.getRemainingDailyQuota() ≤ 5` and the
-kind isn't `lockout`, leave it `pending` (next ticks retry; quota resets daily). On an exception: `attempts += 1`,
-`last_error`, and after 5 attempts `failed` + a `log` error. Each row is sent at most once (`status` is set to
-`sent` immediately after `sendEmail` returns).
+**Outbox and quota (finding 2).** Every email is an `outbox` row. Two budgets per day:
+- **Owner mail** (`owner_digest`, `lockout`, alerts): at most `LIMIT_OWNER_MAILS_PER_DAY` (15), counted in
+  `DAY_COUNTERS.ownerMails`; past it, owner mail waits for the next day (the digest merges). Owner mail may use the
+  last 5 of the quota.
+- **Requester mail:** sent only while `MailApp.getRemainingDailyQuota() > 5` (the reserve keeps room for owner mail),
+  else left `pending` for the next ticks; quota resets daily. Bounded upstream by 15 tickets a day, one ticket per
+  email address per day (§10), and one email per status and per desk reply.
+On an exception: `attempts += 1`, `last_error` (a code, §5.2 `log` rule), and after 5 attempts `failed` + a `log`
+error. Each row is sent at most once (`status` is set to `sent` immediately after `sendEmail` returns).
 
 ## 10. Ticket creation and links
 `submit`: verify session and `BOT_CHECK`, validate, check uploads. Then, **under the script lock**:
 1. If a row has `sys_session_id == sid`, return it (`replayed:true`).
-2. `DAY_COUNTERS.tickets < LIMIT` else `RATE_LIMITED`.
-3. `n = max(NEXT_TICKET, max(tickets.ticket) + 1)`; set `NEXT_TICKET = n + 1`.
-4. `nonce` = 32 hex random; append the row (status `new`, `sys_status_notified = new`).
-5. Release the lock. Then create the Drive folder, move files, write `folder_url`/`sys_folder_id`/`files`, queue and
+2. `DAY_COUNTERS.tickets < LIMIT` else `RATE_LIMITED{scope:"day"}`.
+3. No ticket row created today (script tz) has the same `lower(requester_email)`, else `RATE_LIMITED{scope:"email"}`
+   (one ticket per address per day: bounds created emails to any one stranger).
+4. `n = max(NEXT_TICKET, max(tickets.ticket) + 1)`; set `NEXT_TICKET = n + 1`. **This Sheet is the only ticket
+   counter** (decided 2026-12-03): numbering continues from #1009, nothing else issues numbers, and a request that
+   arrives elsewhere gets a row here.
+5. `nonce` = 32 hex random; append the row (status `new`, `sys_status_notified = new`,
+   `sys_email_sig = sig(["email", n, lower(email)])`).
+6. Release the lock. Then create the Drive folder, move files, write `folder_url`/`sys_folder_id`/`files`, queue and
    try `created`.
 
-**Link key** = base64url(first 16 bytes of HMAC-SHA256(`"<n>:<nonce>"`, `LINK_SECRET`)), 22 characters, 128 bits.
-URL = `TICKET_PAGE_URL + "#" + n + "." + key`. Check: fragment must match `^(\d{4,7})\.([A-Za-z0-9_-]{22})$`; load the
-row; recompute and compare in constant time. Randomness: `nonce`, `sid`, `upload_id` = hex of SHA-256 over two
+**Link key** = base64url without padding of the first 16 bytes of
+`Utilities.computeHmacSha256Signature(value = "<n>:<nonce>", key = LINK_SECRET)` (Apps Script order: value first,
+key second; both UTF-8 strings, the 64-hex secret used as text, not decoded), 22 characters, 128 bits. ADR 0001 §6
+uses the same arguments. **Test vector** (B5 pins it): `LINK_SECRET = "0123456789abcdef"` repeated 4 times, value
+`"1009:00112233445566778899aabbccddeeff"` → key `rW9VywiW3c54rn9k9Pv7tQ`. The session signature (§7) uses the same
+call order (`payload`, `key`).
+URL = `TICKET_PAGE_URL + "#" + n + "." + key`. Check, before any other check of `ticket.get` / `ticket.reply`:
+fragment must match `^(\d{4,7})\.([A-Za-z0-9_-]{22})$`; load the row; `sys_link_nonce` must be exactly 32 hex chars
+(blank or short = `TICKET_NOT_FOUND`, so a cleared cell can't yield a key from `"<n>:"`); recompute and compare in
+constant time; a ticket closed ≥ 60 days is also `TICKET_NOT_FOUND` (§11.1).
+
+**`sig(parts)`** (owner approval and recipient checks) = lowercase hex of
+`computeHmacSha256Signature(JSON.stringify(parts), HMAC_SECRET)`, compared in constant time. JSON keeps the parts
+unambiguous. Parts are built the same way on both sides: ticket = `Number(cell)`, text = `String(cell)` exactly as
+stored (no trim), so signer and checker can't disagree. The Lead can read the Sheet but never Script Properties, so it can't forge one. Randomness: `nonce`, `sid`, `upload_id` = hex of SHA-256 over two
 `Utilities.getUuid()` values and the time (F10: ≥ 122 bits if the UUIDs are v4 from a CSPRNG; the HMAC means the link
 is unguessable without `LINK_SECRET` even if they weren't).
 
@@ -438,23 +487,61 @@ is unguessable without `LINK_SECRET` even if they weren't).
 1. Status diff for each ticket row: `s = lower(trim(status))`. Not a known status → `log warn BAD_STATUS` once per
    value change, skip. If `s ≠ sys_status_notified`: set `sys_status_changed_at`, `last_activity_at`; if `s ∈
    {printing, ready}` and `s ∉ sys_status_emails`, queue that email and append `s`; entering `done`/`cancelled` sets
-   `sys_closed_at`, leaving them clears it; set `sys_status_notified = s`.
-2. `send_new_link` ticked: new nonce, untick, queue `new_link`.
-3. `messages` rows with author `desk`/`note` and blank `created_at`: fill `created_at` and `sys_msg_id`; queue
-   `reply` for `desk` and set `sys_emailed_at` when sent. Rows with an unknown ticket → `log warn`.
+   `sys_closed_at`, leaving them clears it; set `sys_status_notified = s`. (Status may come from the Lead: status
+   emails are fixed templates, so a status carries no Lead text.)
+2. `send_new_link` ticked: new nonce, untick, queue `new_link` (recipient check, §9).
+3. `messages` rows with author `desk`, `draft` or `note` and blank `created_at`: fill `created_at` and `sys_msg_id`
+   (first pick-up). A `desk` row at first pick-up that is unsigned or over 2,000 chars is **held**: added once to the
+   next digest ("not sent: change its author cell to `desk` in the Sheet yourself to approve", or "too long").
+   `draft` rows at first pick-up are listed in the digest as "drafts to review".
+   Then every `desk` row with blank `sys_emailed_at` whose `sys_approved_sig` matches and body ≤ 2,000 chars: queue
+   `reply`, set `sys_emailed_at` when sent. A held row is sent on the first tick after Brian signs it. Rows with an
+   unknown ticket → `log warn`.
 4. Retry pending file moves (§8.1 step 3).
-5. Owner digest: tickets with blank `sys_owner_notified_at` and requester messages with blank `sys_emailed_at`.
-6. Send pending `outbox` rows.
-**`daily`, 03:00 America/Chicago:** purge (§11.1), trash stale staging uploads, trim `log` to 5,000 and `outbox` to
-rows from the last 90 days, and check the root folder's permissions list holds only the owner (else `log error
-SHARING` + owner email).
+5. Owner digest (at most hourly, §9): tickets with blank `sys_owner_notified_at`, requester messages with blank
+   `sys_emailed_at`, held rows, drafts, `EMAIL_SIG` failures, lock count.
+6. Send pending `outbox` rows (budgets in §9).
 
-### 11.1 Retention purge
-Tickets with `status ∈ {done, cancelled}`, `sys_closed_at ≤ now − 60 days` and blank `sys_files_purged_at`: `PATCH
-files/<sys_folder_id> {trashed:true}`, set `sys_files_purged_at`, upload rows → `purged`. Uploads not attached
-after 24 h: trash the Drive file if any, clear the URI, `purged`. Drive empties trash after 30 days. Ticket rows and
-messages are kept (open question 2). After purge `ticket.get` returns `filesRemoved:true`, `canReply:false`.
+**`daily`, 03:00 America/Chicago:** purge (§11.1), hard-delete stale staging uploads, delete orphan
+`UPLOAD_URI_*` properties older than 24 h, trim `log` to 5,000 and `outbox` to rows from the last 90 days, check the
+root folder's permissions list holds only the owner (else `log error SHARING` + owner email), and **check storage**
+(finding 4): `GET about?fields=storageQuota` (F12); if `limit − usage < 2 GB`, set `UPLOADS_PAUSED=low-storage`
+(new `upload.start` calls get `RATE_LIMITED{scope:"day"}`; text-only requests still work) and email the owner once;
+at ≥ 2.5 GB free, clear it. If `about` fails or returns no `limit`, log and leave the flag as it is.
 
+### 11.1 Retention (decided 2026-12-03)
+- **Closed tickets' files:** tickets with `status ∈ {done, cancelled}`, `sys_closed_at ≤ now − 60 days` and blank
+  `sys_files_purged_at`: `PATCH files/<sys_folder_id> {trashed:true}`, set `sys_files_purged_at`, upload rows →
+  `purged`. **Trash, not delete**, because the folder may hold files Brian added himself (a delete would remove them
+  past recovery) and Drive empties trash after 30 days. Trash still counts against Brian's storage for those 30 days;
+  that is accepted only because the 100 MB/day upload cap and the `daily` storage check (§11) bound it.
+- **Staging:** uploads not attached after 24 h are **hard-deleted** (`DELETE files/<id>`, allowed under `drive.file`
+  for app-made files): they skip the trash, so abandoned uploads never sit in Brian's quota. URI property deleted,
+  row `purged`.
+- **Links:** a ticket closed ≥ 60 days is `TICKET_NOT_FOUND` (§10). Reopening it (status back to an open state)
+  clears `sys_closed_at` and the link works again, with `filesRemoved:true` if the purge ran.
+- **Ticket rows and messages:** kept 1 year after close, then blanked (name, email, title, notes, color note, size,
+  model link, `ready_note`, `filament_cost`, message bodies; the number, status and dates stay). Not built now:
+  task B10 is dated (built and live by 2027-11-15, before the first ticket reaches a year closed).
+
+### 11.2 Owner approval signature (finding 1)
+The only text that reaches a requester besides fixed templates is `desk` message bodies, `ready_note` and
+`filament_cost`. All three must be written by Brian, not the Lead, and the app enforces it with F11: the Lead writes
+through the Sheets API, which never fires triggers; Brian's own edits in the Sheets UI do.
+- `setup()` installs an installable on-edit trigger for `onOwnerEdit` on this spreadsheet (needs `script.scriptapp`,
+  already in the manifest; no new scope).
+- `onOwnerEdit(e)`: on `messages`, for each row `e.range` touches (any column) where `author` is `desk` (after
+  trim/lowercase) and `body` is non-empty, write `sys_approved_sig = sig(["desk", ticket, body])`; so any UI edit to
+  a `desk` row approves it as it then stands. On `tickets`, only when `e.range` covers `ready_note` or
+  `filament_cost`, write `sys_owner_sig = sig(["owner", n, ready_note, filament_cost])`. Other sheets and columns are
+  ignored. It never sends anything itself and never writes `sys_*` cells other than these two.
+- How Brian approves a Lead draft: change its `author` cell from `draft` to `desk` (edit the body first if he wants).
+  His own replies: type the row with author `desk`. Both are UI edits, so both are signed.
+- Checks: `ticket.get` (B6) and `tick` (B7) show or send a `desk` body only if `sys_approved_sig` matches and it is
+  ≤ 2,000 chars; `readyNote` / `filamentCost` only if `sys_owner_sig` matches and they are ≤ 500 / ≤ 80 chars. A
+  Lead write to any of these (or an edit after signing that didn't come from the UI) breaks the signature, so the
+  text is held and listed in the digest. Over-cap text is held, never truncated.
+- If F13 fails (no trigger from the mobile apps), approval needs a computer; held rows show in the digest.
 ## 12. Operations
 ### 12.1 Manifest (`appsscript.json`)
 `"timeZone":"America/Chicago"`, `"runtimeVersion":"V8"`, `"webapp":{"executeAs":"USER_DEPLOYING","access":"ANYONE_ANONYMOUS"}`,
