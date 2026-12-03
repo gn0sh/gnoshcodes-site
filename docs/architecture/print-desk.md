@@ -531,13 +531,13 @@ All paths are in `apps-script/print-desk/src/`. "Lock" = the script lock (`withS
 | | `uploads.gs:attachUploads_` (from `tickets.gs:afterCreate_`, later `tick` step 4) | read; write `attached`; Drive move by `drive_file_id` cell | Moves only; P1 | Add P1 (staging parent; already-moved case) |
 | | `tickets.gs:ticketFiles_` | read | none | |
 | | `uploads.gs:isStaleStagingUpload_`, `purgeStagingUpload_` (B8 hook) | read; write `purged`; **`DELETE` by `drive_file_id` cell (M2 #4)** | Trust-boundary gap | Per P2: deletes come from the staging listing; `purgeStagingUpload_` keeps only the URI delete + `purged` write; never deletes an id it didn't find in staging |
-| | `triggers.gs:daily` (empty, B8) | — | — | P2 sweep, orphan sweep, 7-day `purged` row delete |
-| | `triggers.gs:tick` (empty, B7) | — | — | Step 4 retry calls `attachUploads_` with a P1-checked `sys_folder_id` |
+| | `daily.gs:dailyPurgeStaging_` (B8) | P2 sweep from the `_staging` listing, orphan sweep, 7-day `purged` row delete | Built (B8) | |
+| | `triggers.gs:tickAttachRetries_` (B7) | step 4 retry: `attachUploads_` with a P1-checked `sys_folder_id` (`daily.gs:ticketFolderCheck_`) | Built (B7) | |
 | | Brian / the Lead (Sheet) | any cell | I-STORE and I-START read no Sheet cell; P1/P2 cover Drive targets | |
 | `UPLOAD_URI_*` | `uploads.gs:actionUploadStart_` | set after the row | ≤ 1 per counted start; live cap 100 at check | Live-key count under the lock (§8.1 step 1) |
 | | `uploads.gs:receiveChunk_` | read; delete on complete | Prefix-checked (`drive.gs:isDriveSessionUri_`, ≤ 2,000 chars) | |
 | | `uploads.gs:failUpload_`, `purgeStagingUpload_` | delete | Frees slots | |
-| | `triggers.gs:daily` (B8) | orphan delete | Keys first, then rows (P2) | Build per P2 |
+| | `daily.gs:dailyPurgeStaging_` (B8) | orphan delete | Keys first, then rows (P2) | Built (B8) |
 | | `sheet.gs` log writer | drops `uri` fields | Never in the Sheet | |
 | `_staging` folder | `setup.gs:ensureFolders_` | create, set `STAGING_FOLDER_ID` | No bytes | |
 | | `drive.gs:driveStartResumable_` (from `actionUploadStart_`) | session with parent staging | Metadata only (F7) | |
@@ -546,7 +546,7 @@ All paths are in `apps-script/print-desk/src/`. "Lock" = the script lock (`withS
 | | `attachUploads_` → `drive.gs:driveMoveFile_` | move out of staging | P1 | see above |
 | | `purgeStagingUpload_` → `driveDeleteFile_`; `daily` (B8) | hard delete | P2 (listing, parent by construction) | Add `drive.gs:driveListChildren_(folderId)` |
 | `UPLOADS_PAUSED` | `uploads.gs:uploadsPaused_` (in `actionUploadStart_`) | read; any non-blank value pauses | Gates starts only; in-flight finish inside `cap + slack` | |
-| | `triggers.gs:daily` (B8) | set < 2 GB free, clear ≥ 2.5 GB | Backstop for the whole account | Build per §11 |
+| | `daily.gs:dailyStorageCheck_` (B8) | set < 2 GB free, clear ≥ 2.5 GB | Backstop for the whole account | Built (B8) |
 | `sess:<sid>` (cache) | `uploads.gs:sessionUploadCounts_`, `actionUploadStart_` | read; write under lock | Soft; bounds nothing alone | |
 | | `uploads.gs:finishChunk_` | — | — | R5 refund under the same lock hold |
 | `inflight:<id>` (cache) | `uploads.gs:actionUploadChunk_` set under lock; `finishChunk_` remove | mutex | Offset correctness only; I-STORE doesn't rely on it | |
