@@ -1,12 +1,15 @@
 /**
- * Uploads (§6.1 upload.start / upload.chunk, §8; S1 findings 4, 6, 15).
- * - upload.start: session, role, extension, size, per-session caps (CacheService `sess:<sid>`), the storage pause
- *   and the day cap (checked, not counted: declared sizes never burn it). Then a Drive resumable session in
- *   `_staging`; its URI lives only in Script Properties `UPLOAD_URI_<uploadId>`, never in the Sheet.
+ * Uploads (§6.1 upload.start / upload.chunk, §8; S1 findings 4, 6, 15; invariants I-STORE / I-START, §8.1.1).
+ * - upload.start: session, role, extension, size; then in one lock hold, before any fetch: per-session caps
+ *   (CacheService `sess:<sid>`), the storage pause, fewer than URI_LIVE_MAX live URIs, the day byte cap (checked,
+ *   not counted: declared sizes never burn it) and the day start count (counted, never given back). Then a Drive
+ *   resumable session in `_staging`; its URI lives only in Script Properties `UPLOAD_URI_<uploadId>`.
  * - upload.chunk: per-upload mutex (`inflight:<uploadId>`, BUSY), offset must equal bytes_received, magic bytes
- *   at offset 0 before anything reaches Drive, PUT without Authorization, bytes_received only from Drive's 308
- *   Range header, size check on completion, day bytes counted on arrival.
- * - submit (tickets.gs) claims complete uploads; attachUploads_ moves them into the ticket folder.
+ *   at offset 0 before anything reaches Drive, the chunk's bytes reserved against cap + slack under the lock
+ *   before the PUT (R1), PUT without Authorization, bytes_received only from Drive's 308 Range header, size check
+ *   on completion; refunds R2 (bytes Drive says it didn't keep) and R5 (a failed upload's declared size back to
+ *   its session) when the chunk ends.
+ * - submit (tickets.gs) claims complete uploads; attachUploads_ moves them into the ticket folder (P1).
  * - purgeStagingUpload_ is the hard-delete hook for `daily` (B8, §11.1).
  */
 
@@ -45,14 +48,22 @@ function actionUploadStart_(req) {
   if (size > (role === 'model' ? LIMITS.modelMaxBytes : LIMITS.photoMaxBytes)) throw deskError_('FILE_TOO_BIG');
   const fileName = sanitizeFileName_(base, ext);
 
+  // One lock hold, before the fetch (§8.1 step 1, I-START): lock busy -> BUSY with nothing counted or fetched.
   withScriptLock_(function () {
     const counts = sessionUploadCounts_(session.sid);
     if (counts.starts >= LIMITS.sessionUploadStarts || counts.bytes + size > LIMITS.sessionDeclaredBytes) {
       throw deskError_('RATE_LIMITED', { scope: 'session' });
     }
     if (uploadsPaused_()) throw deskError_('RATE_LIMITED', { scope: 'day' });
-    // Checked against bytes already received today; nothing is added here (S1 finding 4).
-    if (dayCounters_().uploadBytes + size > dayUploadCapBytes_()) throw deskError_('RATE_LIMITED', { scope: 'day' });
+    // Live session URIs (M2 #2): keeps a start flood from filling the property store.
+    if (liveUploadUriCount_() >= URI_LIVE_MAX) throw deskError_('RATE_LIMITED', { scope: 'day' });
+    const day = dayCounters_();
+    // Checked against bytes already reserved today; nothing is added here (S1 finding 4).
+    if (day.uploadBytes + size > dayUploadCapBytes_()) throw deskError_('RATE_LIMITED', { scope: 'day' });
+    if (day.uploadStarts >= dayUploadStartsCap_()) throw deskError_('RATE_LIMITED', { scope: 'day' });
+    // Counted before the fetch and never given back: the fetch, row and property are spent either way. A failed
+    // write throws here, so nothing is fetched.
+    bumpDayCounter_('uploadStarts', 1);
     CacheService.getScriptCache().put(
       sessionCountsKey_(session.sid),
       JSON.stringify({ starts: counts.starts + 1, bytes: counts.bytes + size }),
@@ -116,6 +127,35 @@ function dayUploadCapBytes_() {
   return limit_('LIMIT_UPLOAD_MB_PER_DAY') * 1048576;
 }
 
+/** LIMIT_UPLOAD_STARTS_PER_DAY, read as at most UPLOAD_STARTS_PER_DAY_MAX (§5.1, I-START). */
+function dayUploadStartsCap_() {
+  return Math.min(limit_('LIMIT_UPLOAD_STARTS_PER_DAY'), UPLOAD_STARTS_PER_DAY_MAX);
+}
+
+/** Number of UPLOAD_URI_* Script Properties (live upload sessions). Called under the script lock. */
+function liveUploadUriCount_() {
+  const keys = scriptProps_().getKeys();
+  let n = 0;
+  for (let i = 0; i < keys.length; i += 1) {
+    if (String(keys[i]).indexOf(PROP.UPLOAD_URI_PREFIX) === 0) n += 1;
+  }
+  return n;
+}
+
+/**
+ * R1 (§8.1.1 I-STORE): reserves `len` bytes of today's upload allowance (cap + slack) under the script lock,
+ * before any byte is PUT to Drive. Returns {day, len}, or null when the reservation would pass cap + slack.
+ * Lock busy -> BUSY; a failed counter write throws. Either way the caller sends nothing.
+ */
+function reserveDayBytes_(len) {
+  return withScriptLock_(function () {
+    const c = dayCounters_();
+    if (c.uploadBytes + len > dayUploadCapBytes_() + LIMITS.sessionDeclaredBytes) return null;
+    bumpDayCounter_('uploadBytes', len);
+    return { day: c.day, len: len };
+  });
+}
+
 // ---------------------------------------------------------------------------------------------- upload.chunk
 
 function actionUploadChunk_(req) {
@@ -136,11 +176,12 @@ function actionUploadChunk_(req) {
     if (cache.get(inflightKey) !== null) throw deskError_('BUSY');
     cache.put(inflightKey, '1', UPLOAD_INFLIGHT_TTL_S);
   });
-  const accepted = { bytes: 0 };
+  // What finishChunk_ needs for the refunds (§8.1.1): the R1 reservation, Drive's answer, and whether the upload failed.
+  const accepted = { sid: session.sid, offset: req.offset, size: 0, reserved: null, code: null, got: -1, failed: false };
   try {
     return receiveChunk_(t, rowNumber, uploadId, session.sid, req.offset, req.data, accepted);
   } finally {
-    finishChunk_(inflightKey, accepted.bytes);
+    finishChunk_(inflightKey, accepted);
   }
 }
 
@@ -166,6 +207,7 @@ function receiveChunk_(t, rowHint, uploadId, sid, offset, data, accepted) {
   if (status === 'complete' && String(rec.ticket) === '') throw deskError_('UPLOAD_OFFSET', { expectedOffset: size });
   if (status !== 'open' || !Number.isInteger(size) || size < 1) throw deskError_('UPLOAD_NOT_FOUND');
   if (offset !== received) throw deskError_('UPLOAD_OFFSET', { expectedOffset: received });
+  accepted.size = size;
 
   let bytes;
   try {
@@ -184,7 +226,7 @@ function receiveChunk_(t, rowHint, uploadId, sid, offset, data, accepted) {
   if (offset === 0) {
     // Before anything reaches Drive (§8.3).
     if (!type || type.role !== String(rec.role) || !magicBytesOk_(type, bytes, size)) {
-      failUpload_(t, rowNumber, uploadId, 'FILE_TYPE', '');
+      failUpload_(t, rowNumber, uploadId, 'FILE_TYPE', '', accepted);
       throw deskError_('FILE_TYPE');
     }
     if (type.magic === 'jpeg') scrubJpegMetadata_(bytes);
@@ -193,24 +235,34 @@ function receiveChunk_(t, rowHint, uploadId, sid, offset, data, accepted) {
   const uri = getProp_(PROP.UPLOAD_URI_PREFIX + uploadId);
   if (!isDriveSessionUri_(uri)) {
     // Missing or not Drive's: never fetched (S1 finding 6).
-    failUpload_(t, rowNumber, uploadId, 'UPLOAD_URI', 'bad or missing session uri');
+    failUpload_(t, rowNumber, uploadId, 'UPLOAD_URI', 'bad or missing session uri', accepted);
     throw deskError_('UPLOAD_FAILED');
   }
+
+  // R1 (§8.1.1 I-STORE): no PUT without a durable reservation first. Lock busy -> BUSY and a failed counter
+  // write throws; in both cases nothing is forwarded and the upload stays open.
+  const reserved = reserveDayBytes_(len);
+  if (!reserved) {
+    failUpload_(t, rowNumber, uploadId, 'RATE_LIMITED', 'day upload bytes', accepted);
+    throw deskError_('RATE_LIMITED', { scope: 'day' });
+  }
+  accepted.reserved = reserved;
   const put = drivePutChunk_(uri, bytes, offset, size, type ? type.mime : String(rec.mime));
+  accepted.code = put.code;
 
   if (put.code === 308) {
     const got = driveReceivedFromRange_(put.headers);
     if (got < 0 || got > offset + len || got >= size) {
-      failUpload_(t, rowNumber, uploadId, 'UPLOAD_FAILED', 'HTTP 308 bad range');
+      // Unreadable or impossible Range: Drive may hold the bytes, so they stay counted (no R2 refund).
+      failUpload_(t, rowNumber, uploadId, 'UPLOAD_FAILED', 'HTTP 308 bad range', accepted);
       throw deskError_('UPLOAD_FAILED');
     }
-    accepted.bytes = Math.max(0, got - offset);
+    accepted.got = got;
     t.setByKey('upload_id', uploadId, rowNumber, { bytes_received: got });
     return { received: got, complete: false };
   }
 
   if (put.code === 200 || put.code === 201) {
-    accepted.bytes = len;
     const fileId = put.body && typeof put.body.id === 'string' ? put.body.id : '';
     let driveSize = null;
     if (fileId) {
@@ -229,7 +281,7 @@ function receiveChunk_(t, rowHint, uploadId, sid, offset, data, accepted) {
           logEvent_({ level: 'warn', action: 'upload.chunk', code: 'STAGING_DELETE', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
         }
       }
-      failUpload_(t, rowNumber, uploadId, 'UPLOAD_FAILED', fileId ? 'size mismatch' : 'HTTP ' + put.code + ' no id');
+      failUpload_(t, rowNumber, uploadId, 'UPLOAD_FAILED', fileId ? 'size mismatch' : 'HTTP ' + put.code + ' no id', accepted);
       throw deskError_('UPLOAD_FAILED');
     }
     t.setByKey('upload_id', uploadId, rowNumber, { drive_file_id: fileId, bytes_received: size, status: 'complete' });
@@ -237,38 +289,72 @@ function receiveChunk_(t, rowHint, uploadId, sid, offset, data, accepted) {
     return { received: size, complete: true };
   }
 
-  failUpload_(t, rowNumber, uploadId, 'UPLOAD_FAILED', put.code ? 'HTTP ' + put.code : 'fetch error');
+  failUpload_(t, rowNumber, uploadId, 'UPLOAD_FAILED', put.code ? 'HTTP ' + put.code : 'fetch error', accepted);
   throw deskError_('UPLOAD_FAILED');
 }
 
-/** Marks the row failed and forgets its session URI; the client restarts the file from upload.start. */
-function failUpload_(t, rowNumber, uploadId, code, detail) {
+/**
+ * Marks the row failed and forgets its session URI; the client restarts the file from upload.start. Flags
+ * `accepted` (when given) so finishChunk_ gives the upload's declared size back to its session (R5, §8.1.1).
+ */
+function failUpload_(t, rowNumber, uploadId, code, detail, accepted) {
+  if (accepted) accepted.failed = true;
   t.setByKey('upload_id', uploadId, rowNumber, { status: 'failed' });
   scriptProps_().deleteProperty(PROP.UPLOAD_URI_PREFIX + uploadId);
-  logEvent_({ level: code === 'FILE_TYPE' ? 'warn' : 'error', action: 'upload.chunk', code: code, detail: detail });
+  logEvent_({ level: code === 'FILE_TYPE' || code === 'RATE_LIMITED' ? 'warn' : 'error', action: 'upload.chunk', code: code, detail: detail });
 }
 
 /**
- * Under the script lock: counts the bytes Drive accepted against today's cap (on arrival, S1 finding 4), then
- * releases the upload's mutex. Never throws (it runs in a finally). If the lock stays busy the count is skipped
- * and logged rather than written unlocked, which could lose a concurrent ticket count.
+ * R2 (§8.1.1): bytes reserved for this chunk that Drive's 308 Range says it didn't keep. Only a 308 with a valid
+ * Range refunds; 200/201, fetch errors, other codes and unreadable ranges refund nothing (Drive may hold them).
  */
-function finishChunk_(inflightKey, acceptedBytes) {
+function unkeptChunkBytes_(accepted) {
+  if (!accepted.reserved || accepted.code !== 308 || accepted.got < 0) return 0;
+  const kept = Math.min(accepted.reserved.len, Math.max(0, accepted.got - accepted.offset));
+  return accepted.reserved.len - kept;
+}
+
+/** R5 (§8.1.1): gives a failed upload's declared bytes back to its session's soft counter (starts stay). */
+function refundSessionBytes_(sid, bytes) {
+  const counts = sessionUploadCounts_(sid);
+  if (counts.bytes <= 0) return;
+  CacheService.getScriptCache().put(
+    sessionCountsKey_(sid),
+    JSON.stringify({ starts: counts.starts, bytes: Math.max(0, counts.bytes - bytes) }),
+    SESSION_COUNTS_TTL_S,
+  );
+}
+
+/**
+ * Runs in a finally after every chunk that took the upload's mutex. In one script-lock hold: the R2 day refund
+ * (only while the reserved day is still today) and the R5 session refund. If the lock stays busy both are skipped
+ * and logged (overcounting is safe). Always releases the mutex; never throws.
+ */
+function finishChunk_(inflightKey, accepted) {
   try {
-    const lock = LockService.getScriptLock();
-    if (lock.tryLock(LIMITS.lockWaitMs)) {
-      try {
-        if (acceptedBytes > 0) bumpDayCounter_('uploadBytes', acceptedBytes);
-        CacheService.getScriptCache().remove(inflightKey);
-      } finally {
-        lock.releaseLock();
+    const unkept = unkeptChunkBytes_(accepted);
+    const sessionBack = accepted.failed && Number.isInteger(accepted.size) && accepted.size > 0 ? accepted.size : 0;
+    if (unkept > 0 || sessionBack > 0) {
+      const lock = LockService.getScriptLock();
+      if (lock.tryLock(LIMITS.lockWaitMs)) {
+        try {
+          if (unkept > 0 && dayCounters_().day === accepted.reserved.day) bumpDayCounter_('uploadBytes', -unkept);
+          if (sessionBack > 0) refundSessionBytes_(accepted.sid, sessionBack);
+        } finally {
+          lock.releaseLock();
+        }
+      } else {
+        logEvent_({ level: 'warn', action: 'upload.chunk', code: 'UPLOAD_REFUND_SKIPPED', detail: 'lock busy' });
       }
-      return;
     }
-    if (acceptedBytes > 0) logEvent_({ level: 'warn', action: 'upload.chunk', code: 'UPLOAD_COUNT_SKIPPED', detail: 'lock busy' });
-    CacheService.getScriptCache().remove(inflightKey);
   } catch (err) {
     logEvent_({ level: 'error', action: 'upload.chunk', code: 'UPLOAD_FINISH', detail: 'error' });
+  } finally {
+    try {
+      CacheService.getScriptCache().remove(inflightKey);
+    } catch (err) {
+      logEvent_({ level: 'error', action: 'upload.chunk', code: 'UPLOAD_FINISH', detail: 'mutex' });
+    }
   }
 }
 
@@ -279,6 +365,10 @@ function finishChunk_(inflightKey, acceptedBytes) {
  * folder, renames them (§5.4: `model - <name>`, `photo 1.jpg` …, photos numbered in Sheet order like the ticket
  * page) and marks them `attached`. A file that fails stays `complete` for tick to retry (§11 step 4). Returns true
  * when nothing is left to move. Never throws for one file's failure.
+ * P1 (§8.1.1, M2 #4): `drive_file_id` is a Sheet cell anyone with the Sheet can edit, so the file is read first and
+ * moved only if `_staging` is a parent. Already in the ticket folder and not in staging (an earlier move landed,
+ * its row write didn't) -> `attached` without a move. Anything else -> no Drive write, PARENT_MISMATCH, stays
+ * `complete`. `folderId` is trusted here: callers pass a folder Drive just created or one they checked (tick, B7).
  */
 function attachUploads_(n, folderId) {
   const t = requireTable_('uploads');
@@ -296,7 +386,13 @@ function attachUploads_(n, folderId) {
     const name = role === 'model' ? 'model - ' + String(u.file_name) : 'photo ' + photo + '.jpg';
     try {
       if (!fileId || !folderId || !stagingId) throw new Error('attach: missing id');
-      driveMoveFile_(fileId, folderId, stagingId, name);
+      const where = stagingParentCheck_(fileId, stagingId, folderId);
+      if (where === 'mismatch') {
+        ok = false;
+        logEvent_({ level: 'warn', action: 'attach', ticket: n, code: 'PARENT_MISMATCH', detail: 'not in staging' });
+        return;
+      }
+      if (where === 'staging') driveMoveFile_(fileId, folderId, stagingId, name);
       t.setByKey('upload_id', String(u.upload_id), u._row, { status: 'attached' });
     } catch (err) {
       ok = false;
@@ -310,6 +406,20 @@ function attachUploads_(n, folderId) {
     }
   });
   return ok;
+}
+
+/**
+ * P1 for a file id read from the Sheet: 'staging' if it is a live file with `_staging` as a parent, 'moved' if it
+ * is already in the ticket folder and not in staging, else 'mismatch' (missing, trashed, a folder, or elsewhere).
+ * Throws a DriveError if Drive can't answer (the caller retries later).
+ */
+function stagingParentCheck_(fileId, stagingId, folderId) {
+  const f = driveGetFile_(fileId, 'id,mimeType,trashed,parents');
+  if (!f || f.trashed || f.mimeType === DRIVE_FOLDER_MIME) return 'mismatch';
+  const parents = f.parents || [];
+  if (parents.indexOf(stagingId) >= 0) return 'staging';
+  if (parents.indexOf(folderId) >= 0) return 'moved';
+  return 'mismatch';
 }
 
 // ---------------------------------------------------------------------------------------------- staging (daily, B8)

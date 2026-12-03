@@ -414,7 +414,7 @@ fake it. The page also keeps a client-side timer only for UX.
    `308` → `bytes_received` = end of Drive's `Range: bytes=0-<last>` header + 1 (no `Range` = 0), never the client's
    numbers. `200/201` → read the file id, `GET files/<id>?fields=size` (this call does carry the token), require
    `size == size_declared`, mark `complete`, delete the URI property. Anything else → `failed`, delete the URI
-   property, `UPLOAD_FAILED`. Finally (always, in a `finally`), under the lock: the refunds R2 and R5 (§8.1.1), then
+   property, `UPLOAD_FAILED`. Finally (always, in a `finally`), under the lock (taken only when one is due): the refunds R2 and R5 (§8.1.1); then, lock or no lock,
    delete `inflight:<uploadId>`. An upload that passed `upload.start` may finish after the day cap is reached only
    while the day's reserved total stays ≤ cap + 40 MiB, **shared by all sessions**; past that its next chunk gets
    `RATE_LIMITED{scope:"day"}` and the upload fails. (This replaces the earlier claim "overshoot ≤ one session's
