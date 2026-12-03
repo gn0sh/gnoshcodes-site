@@ -27,8 +27,13 @@ Community-reported, to confirm at first deploy (task R1 in `docs/tasks/print-des
 - Unverified: an installable `onEdit` fires for edits made in the Sheets mobile apps.
 - Unverified (F14): Drive REST through `UrlFetchApp` with the script's own token works without enabling the Drive
   API in the script's default Cloud project, and whether enabling the Drive advanced service changes the OAuth
-  scopes. Google's docs couldn't be fetched from the build sandbox on 2026-12-03 (proxy 403). R1 check: `setup()`
-  creates the Drive folders; `HTTP 403` in the `log` tab or the editor means enable the Drive advanced service.
+  scopes. Google's docs couldn't be fetched from the build sandbox on 2026-12-03 (proxy 403). The manifest now
+  enables the Drive advanced service (M2 security review); R1 check: the consent screen lists exactly the six scopes
+  of architecture §12.1, and `setup()` creates the Drive folders; `HTTP 403` there means add the Drive service once
+  in the editor (README).
+- Unverified (F15): in an installable on-edit trigger, `e.user.getEmail()` gives the owner's address when he edits
+  his own Sheet. If it is blank, nothing gets signed (held replies show in the digest). R1 check: a desk reply typed
+  on a computer is sent.
 
 ## Site
 - Repo `gn0sh/gnoshcodes-site` is public (checked with `gh api`, 2026-12-03); Pages serves the `gh-pages` branch,
