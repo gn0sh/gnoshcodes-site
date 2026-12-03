@@ -1,7 +1,7 @@
 # Print Desk: release and rollback plan (task D2)
 
 Status: prepared 2026-12-03, nothing published. Publishing to `gh-pages` is hard stop 1: only after Brian types yes.
-Desk folder: `desk-i216781j4t/` (the unlisted slug is the only thing keeping it private; see the curl link check in section 2).
+Desk folder: `<desk folder>/` (the unlisted slug is the only thing keeping it private; see the curl link check in section 2).
 
 ## 1. Order of go-live
 1. **Brian sets up the Apps Script** (15 steps, `apps-script/print-desk/README.md`, "Brian: set it up"). He ends by
@@ -9,7 +9,7 @@ Desk folder: `desk-i216781j4t/` (the unlisted slug is the only thing keeping it 
 2. **We set the URL** (on a branch, no push):
    `scripts/set-desk-exec-url.sh 'https://script.google.com/macros/s/<ID>/exec'`
    It checks the URL against `^https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec$`, rewrites `API_URL_DEFAULT`
-   in `desk-i216781j4t/js/config.js`, and runs `npm run test:all`. Then `git diff`, commit, review.
+   in `<desk folder>/js/config.js`, and runs `npm run test:all`. Then `git diff`, commit, review.
    Validator only: `scripts/set-desk-exec-url.sh --check '<url>'` (tested in `test/exec-url-script.test.mjs`).
    **CSP: no pin.** The pages' CSP is host-level, `connect-src https://script.google.com https://script.googleusercontent.com`
    (architecture §13), and §12.2 does not ask for a pin. A path pin would not tighten much: the `/exec` call is answered
@@ -24,7 +24,7 @@ Desk folder: `desk-i216781j4t/` (the unlisted slug is the only thing keeping it 
    cd /tmp/gh-pages-wt && git rm -rq . && cp -a /tmp/site-publish/. . && git add -A && git status --short
    git commit -m "Publish desk" && git push origin HEAD:gh-pages
    ```
-   Read the `git status --short` list before committing: only the new `desk-i216781j4t/` files (and any other
+   Read the `git status --short` list before committing: only the new `<desk folder>/` files (and any other
    intended change). Nothing under `apps-script/`, `docs/`, `scripts/`.
 5. **Post-publish check** (section 2), then **R1**: Brian's phone test (~25 MB STL plus a photo, a status change to
    `printing` in the Sheet, a reply typed in his phone's Sheets app and one from a computer, 5 wrong PINs from a laptop).
@@ -40,11 +40,11 @@ npm run test:e2e        # 0 fail (2026-12-03: 5 pass)
 npm run build && git diff --exit-code dist/    # dist/Code.gs (what Brian pastes) has no drift
 cd ../.. && scripts/publish-pages.sh --dry-run
 ```
-The dry-run must show: the 13 `desk-i216781j4t/` files, `apps-script/ entries: 0`, `sitemap files: 0`, and no `package*.json`,
-tests, `dist`, or dotfiles other than `.nojekyll`. Also `grep API_URL_DEFAULT desk-i216781j4t/js/config.js` must show
+The dry-run must show: the 13 `<desk folder>/` files, `apps-script/ entries: 0`, `sitemap files: 0`, and no `package*.json`,
+tests, `dist`, or dotfiles other than `.nojekyll`. Also `grep API_URL_DEFAULT <desk folder>/js/config.js` must show
 the real `/exec` URL, not `REPLACE_WITH_DEPLOYMENT_ID`.
 
-After publish (wait 1-2 minutes; `S=https://gnoshcodes.com D=desk-i216781j4t`):
+After publish (wait 1-2 minutes; `S=https://gnoshcodes.com D=<desk folder>`):
 ```
 curl -sI http://gnoshcodes.com/ | head -3                                    # 301 to https (section 3)
 curl -s -o /dev/null -w '%{http_code}\n' $S/$D/                              # 200
@@ -76,7 +76,7 @@ Page removal (shown, not run):
 git fetch origin gh-pages
 git worktree add --detach /tmp/gh-pages-wt origin/gh-pages
 cd /tmp/gh-pages-wt
-git rm -r desk-i216781j4t && git commit -m "Remove desk pages" && git push origin HEAD:gh-pages
+git rm -r <desk folder> && git commit -m "Remove desk pages" && git push origin HEAD:gh-pages
 ```
 It is a normal commit, so `git revert` restores it. None of the three levels touches the Sheet or Drive data;
 deleting those is a separate, irreversible decision.

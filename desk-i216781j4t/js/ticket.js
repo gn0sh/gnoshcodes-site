@@ -288,16 +288,18 @@ function init() {
   }
 
   let loading = false;
+  let again = false; // a load asked for while one is in flight (e.g. a new link in this tab) runs once after it
   async function load({ announce = false } = {}) {
+    if (loading) { again = true; return; }
     ref = parseFragment(location.hash);
     if (!ref) return notFound();
     if (view.hidden) showState("Loading your ticket…", { busy: true });
-    if (loading) return;
     loading = true;
     refreshBtn.setAttribute("aria-disabled", "true");
     const res = await call("ticket.get", { ticket: ref.ticket, key: ref.key });
     loading = false;
     refreshBtn.removeAttribute("aria-disabled");
+    if (again) { again = false; return load({ announce }); }
     if (!res.ok) {
       if (res.error.code === "TICKET_NOT_FOUND") return notFound();
       if (view.hidden) return showState(replyErrorText(res.error), { retry: true });
