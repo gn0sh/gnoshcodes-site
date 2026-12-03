@@ -126,7 +126,6 @@ What the Lead never does:
 - Open model files, photos, Drive folders, `folder_url`, a requester's model link, or any link in a request.
 - Send ticket text or links to anyone but you.
 
-If the Lead's connector has a read-only mode, turn it on.
 
 **The Lead's brief now has this rule.** It is rule L1 in gnoshcodes `tools/ai-lake-lead/CLAUDE.md` (merged in
 gnoshcodes PR #156). It only reaches your PC after you run **Update AI Lake bridge.cmd**. Until you do, the Lead on
