@@ -3,6 +3,9 @@
    Mobile first; 12px type floor; 44px touch targets; orange focus ring. */
 
 *,*::before,*::after{box-sizing:border-box}
+/* Frame-buster (architecture §13): hidden unless js/config.js finds the page is not framed. */
+html{display:none}
+html.unframed{display:block}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--ground);color:var(--ink);font-family:var(--font-ui);font-size:17px;line-height:1.55;
   display:flex;flex-direction:column;min-height:100vh}
@@ -87,6 +90,7 @@ input[type=date]{max-width:14rem}
 .error-summary h3{margin-top:0;font-size:20px}
 .error-summary ul{margin:0;padding-left:1.2em}
 .error-summary a{color:var(--accent-ink);font-weight:700}
+.privacy{margin:var(--space-5) 0 0;color:var(--ink-muted);font-size:15px;max-width:var(--measure)}
 .status{min-height:1.5em;margin:var(--space-4) 0 0;font-weight:600}
 
 /* ticket */

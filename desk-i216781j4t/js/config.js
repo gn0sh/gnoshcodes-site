@@ -1,3 +1,17 @@
+// Loaded first on both pages. Frame-buster (architecture §13): a meta CSP can't set frame-ancestors, so the page
+// stays hidden (html{display:none} in desk.css) unless it is the top window; framed, it tries to break out.
+if (typeof window !== "undefined" && typeof document !== "undefined") {
+  if (window.top === window.self) {
+    document.documentElement.classList.add("unframed");
+  } else {
+    try {
+      window.top.location = window.self.location.href;
+    } catch {
+      /* cross-origin parent blocked it: the page simply stays hidden */
+    }
+  }
+}
+
 // Where the desk's backend lives. Task D2 puts the real /exec URL here at release.
 export const API_URL_PLACEHOLDER = "https://script.google.com/macros/s/REPLACE_WITH_DEPLOYMENT_ID/exec";
 export const API_URL_DEFAULT = API_URL_PLACEHOLDER;

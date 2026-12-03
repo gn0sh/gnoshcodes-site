@@ -40,7 +40,9 @@ test("form has all AC-4 fields except files (task F4) and the honeypot", () => {
 
 test("non-field submit errors have plain words", () => {
   assert.match(form.formErrorText({ code: "BOT_CHECK" }), /try again in a moment/);
-  assert.match(form.formErrorText({ code: "RATE_LIMITED", scope: "day" }), /tomorrow/);
+  assert.match(form.formErrorText({ code: "RATE_LIMITED", scope: "day" }), /desk is busy today/);
+  assert.match(form.formErrorText({ code: "RATE_LIMITED", scope: "email" }), /already a request from this email/);
+  assert.match(form.formErrorText({ code: "RATE_LIMITED", scope: "something-new" }), /desk is busy today/);
   assert.match(form.formErrorText({ code: "INTERNAL", ref: "x1" }), /ref x1/);
   assert.match(form.formErrorText({ code: "WHATEVER" }), /went wrong/);
 });
@@ -50,4 +52,13 @@ test("client fill timer holds a submit until 15 s after the PIN", () => {
   assert.equal(form.minFillWait(1000, 11000), 5000);
   assert.equal(form.minFillWait(1000, 20000), 0);
   assert.equal(form.minFillWait(undefined, 5), 0);
+});
+
+test("privacy line below the form reads exactly as AC-4", () => {
+  const text =
+    "We keep your name, email, request and files to handle your print. Brian and his AI assistant can see them. " +
+    "Files are deleted 60 days after your ticket closes, and your name, email and messages a year after. " +
+    "To have them deleted sooner, say so in a reply on your ticket page.";
+  assert.ok(html.includes(`<p id="privacy" class="privacy">${text}</p>`));
+  assert.ok(html.indexOf('id="privacy"') > html.indexOf("</form>", html.indexOf('id="request-form"')));
 });

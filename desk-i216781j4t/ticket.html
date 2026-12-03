@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://script.google.com https://script.googleusercontent.com http://localhost:8787 http://127.0.0.1:8787; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://script.google.com https://script.googleusercontent.com; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'">
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,6 +12,7 @@
 <link rel="icon" href="../favicon.ico" sizes="any">
 <link rel="stylesheet" href="../tokens.css">
 <link rel="stylesheet" href="desk.css">
+<script type="module" src="js/config.js"></script>
 <script src="js/theme.js"></script>
 <script type="module" src="js/ticket.js"></script>
 </head>

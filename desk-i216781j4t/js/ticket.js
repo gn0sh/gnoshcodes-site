@@ -7,7 +7,7 @@ import { STATUS_PATH, STATUS_SIDE, KIND_LABELS, LIMITS, validateReply } from "./
 export const FILAMENT_TEXT = "for educational purposes only - gnoshcodes doesn't charge for 3D prints";
 
 export const FRAGMENT_RE = /^(\d{4,7})\.([A-Za-z0-9_-]{22})$/;
-export const DESK_BODY_MAX = 5000;
+export const DESK_BODY_MAX = 2000; // §6 S1 item 6: the server never sends more; this is a backstop
 
 export const STATUS_LABELS = {
   new: "New",
