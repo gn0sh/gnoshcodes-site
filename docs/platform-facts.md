@@ -25,6 +25,10 @@ Community-reported, to confirm at first deploy (task R1 in `docs/tasks/print-des
 - The real `doPost` body cap; `UrlFetchApp` with `Content-Range` and a `308` reply; `getActiveSpreadsheet()` in a
   bound web app under `spreadsheets.currentonly`.
 - Unverified: an installable `onEdit` fires for edits made in the Sheets mobile apps.
+- Unverified (F14): Drive REST through `UrlFetchApp` with the script's own token works without enabling the Drive
+  API in the script's default Cloud project, and whether enabling the Drive advanced service changes the OAuth
+  scopes. Google's docs couldn't be fetched from the build sandbox on 2026-12-03 (proxy 403). R1 check: `setup()`
+  creates the Drive folders; `HTTP 403` in the `log` tab or the editor means enable the Drive advanced service.
 
 ## Site
 - Repo `gn0sh/gnoshcodes-site` is public (checked with `gh api`, 2026-12-03); Pages serves the `gh-pages` branch,

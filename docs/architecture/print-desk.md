@@ -30,6 +30,7 @@ Verified against Google's docs on 2026-12-03 unless marked.
 | F11 | "Script executions and API requests don't cause triggers to run" (e.g. `Range.setValue()` doesn't fire `onEdit`) | [Triggers, Restrictions](https://developers.google.com/apps-script/guides/triggers) | An installable `onEdit` fires for Brian's edits in the Sheets UI but **not** for the Lead's connector (Sheets API) writes: the basis of the approval signature (§11.2) |
 | F12 | Drive `about.get` is authorized by `drive.file`; it returns `storageQuota` (`limit`, `usage`, `usageInDriveTrash`) | [about.get](https://developers.google.com/workspace/drive/api/reference/rest/v3/about/get) | `daily` can check free space without a broader scope (§11) |
 | F13 | *Unverified:* an installable `onEdit` fires for edits made in the Sheets **mobile** apps | none | Checked in R1. If not, Brian approves from a computer; held rows show in the digest (§11.2) |
+| F14 | *Unverified (M1 review #4; Google's docs couldn't be fetched from the build sandbox):* Drive REST calls through `UrlFetchApp` with `ScriptApp.getOAuthToken()` work in the script's default Cloud project without enabling the Drive API there; and whether adding the Drive advanced service (`enabledAdvancedServices`, which would enable it) adds any OAuth scope beyond §12.1 | none | Not added to the manifest (a scope change needs a security review, §12.1). R1 checks it: `setup()` creating the Drive folders is the first Drive call; a `403` there (logged as `HTTP 403`) means the API must be enabled. Fallback in §16 |
 
 The `docs/platform-facts.md` file holds the same list for the repo.
 
@@ -102,7 +103,7 @@ The path is not a secret (the repo is public); the PIN and link keys are the con
 | `LAST_DIGEST_AT` | runtime | epoch-ms of the last `owner_digest` (at most one per hour, §9) |
 | `UPLOADS_PAUSED` | `daily` | `low-storage` while Drive free space < 2 GB (§11); cleared by `daily` at ≥ 2.5 GB |
 | `UPLOAD_URI_<uploadId>` | runtime | Drive resumable session URI (§8.1); deleted on complete, fail or purge. **Never in the Sheet** |
-| `DESK_OPEN` | Brian, optional | `false` closes the gate (`GATE_CLOSED`) |
+| `DESK_OPEN` | Brian, optional | unset, blank or `true` = open; **anything else** (`false`, `no`, a typo) closes the gate (`GATE_CLOSED`): fail closed |
 | `OWNER_DIGEST` | Brian, optional | `off` stops digest emails |
 | `LIMIT_TICKETS_PER_DAY` / `LIMIT_UPLOAD_MB_PER_DAY` / `LIMIT_REPLIES_PER_DAY` | optional | defaults 15 / 100 / 100 |
 | `LIMIT_REPLIES_PER_TICKET_PER_DAY` / `LIMIT_OWNER_MAILS_PER_DAY` | optional | defaults 10 / 15 |
@@ -178,8 +179,8 @@ first. **Owner** below means Brian in the Sheets UI; **Lead** writes are limited
 The Drive session URI is **not** a column: it lives in Script Properties `UPLOAD_URI_<uploadId>` (§5.1, §8.1).
 
 **`outbox`**: `id`, `created_at`, `kind` (`created` `printing` `ready` `reply` `new_link` `owner_digest` `lockout`),
-`ticket`, `ref` (message id for `reply`), `to`, `status` (`pending` `sent` `failed`), `attempts`, `sent_at`,
-`last_error`. **No body and no link are stored**; both are rendered at send time.
+`ticket`, `ref` (message id for `reply`), `to`, `status` (`pending` `sending` `sent` `failed`), `attempts`,
+`sent_at` (send time; while `sending`, the claim time, §14), `last_error`. **No body and no link are stored**; both are rendered at send time.
 
 **`log`**: `at`, `level` (`info` `warn` `error`), `action`, `ticket`, `code`, `detail`. `detail` holds only an error
 code, an HTTP status and the `INTERNAL` ref, never an exception message or stack (they can carry URIs, addresses or
@@ -310,7 +311,7 @@ repeat returns the existing message). `scope:"ticket"` = more than 10 replies on
 | `BOT_CHECK` | honeypot filled or submit < 15 s after `gate.unlock` | "Please check your request and try again in a moment"; keep form |
 | `PIN_WRONG` | wrong PIN | "That PIN didn't work" |
 | `GATE_LOCKED` | lockout; `retryAfter` ISO time | show the time; no retry before it |
-| `GATE_CLOSED` | PIN unset, short or weak, or `DESK_OPEN=false` | "The desk is closed right now" |
+| `GATE_CLOSED` | PIN unset, short or weak, or `DESK_OPEN` set to anything but blank/`true` | "The desk is closed right now" |
 | `SESSION_INVALID` / `SESSION_EXPIRED` | bad signature, PIN changed, desk closed (`INVALID`), or past `expiresAt` (`EXPIRED`) | ask for the PIN again, keep form, resume |
 | `SESSION_USED` | session already made a ticket (only `upload.*`) | ask for the PIN again |
 | `VALIDATION` | `fields: { "<name>": "<reason code>" }` (reasons: `required too_long invalid out_of_range`; too many uploads use field keys `model` and `photos`) | mark fields |
@@ -344,7 +345,7 @@ zero-width and bidi controls; regex `\p{Cf}`) removed, trimmed. Same rule for ow
 ## 7. Gate, lockout and sessions
 `gate.unlock`, under the script lock (`tryLock(10000)`, else `BUSY`):
 1. `hp` non-empty → `BOT_CHECK`.
-2. PIN property missing, shorter than 6, weak, or `DESK_OPEN=false` → `GATE_CLOSED`. **Weak** (compared lowercased,
+2. PIN property missing, shorter than 6, weak, or `DESK_OPEN` not unset/blank/`true` → `GATE_CLOSED`. **Weak** (compared lowercased,
    after trim): one repeated character (`111111`, `aaaaaaaa`); a run of consecutive ascending or descending digits or
    letters (`123456`, `987654`, `abcdef`); a repeat of a 1-3 character block (`121212`, `123123`); or in the built-in
    list of ~100 common PINs and passwords in `00_config.gs` (`112233`, `password`, `qwerty`, `letmein`…). Brian sees
@@ -366,7 +367,13 @@ average. The cost is that anyone can lock the gate (§13). **A lock never ends i
 `sig` = base64url(HMAC-SHA256(payload, key)), `key` = `HMAC_SECRET + "|" + hex(SHA-256(PRINT_DESK_PIN))`.
 Verify: split, recompute, constant-time compare, `exp > now`. Changing the PIN changes the key, so every open
 session fails with `SESSION_INVALID`. So does closing the desk (`DESK_OPEN=false`, or the PIN property removed or
-made weak; decided in B3), so the D2 rollback stops submits at once; a lockout still doesn't. Per-session counters in `CacheService` (`sess:<sid>`, 2 h): ≤ 8 `upload.start`,
+made weak; decided in B3), so the D2 rollback stops submits at once; a lockout still doesn't.
+**What closing the desk does and doesn't do (M1 review #5):** it is a *pause*, not a revocation. Sessions are
+refused while it is closed, but a session that hasn't reached `exp` works again if the desk reopens with the same PIN
+(the key is unchanged); change the PIN to end them for good. `ticket.get` and `ticket.reply` stay live (links don't
+depend on the gate; `rotateLinkSecret()` or `send_new_link` revoke links). The full stop is archiving the web-app
+deployment (Deploy > Manage deployments > Archive), named as such in the D2 rollback plan.
+Per-session counters in `CacheService` (`sess:<sid>`, 2 h): ≤ 8 `upload.start`,
 ≤ 40 MB declared. Cache eviction only resets these soft limits; the daily caps in `DAY_COUNTERS` are durable.
 `SESSION_USED`: a ticket row exists with this `sys_session_id` (checked with a TextFinder).
 
@@ -458,8 +465,10 @@ error. Each row is sent at most once (`status` is set to `sent` immediately afte
 `submit`: verify session and `BOT_CHECK`, validate, check uploads. Then, **under the script lock**:
 1. If a row has `sys_session_id == sid`, return it (`replayed:true`).
 2. `DAY_COUNTERS.tickets < LIMIT` else `RATE_LIMITED{scope:"day"}`.
-3. No ticket row created today (script tz) has the same `lower(requester_email)`, else `RATE_LIMITED{scope:"email"}`
-   (one ticket per address per day: bounds created emails to any one stranger).
+3. No ticket row created today (script tz) has the same address key, else `RATE_LIMITED{scope:"email"}` (one
+   ticket per address per day: bounds created emails to any one stranger). Address key (M1 security #3): lowercase,
+   `+tag` dropped, and for `gmail.com`/`googlemail.com` the dots dropped and the domain folded to `gmail.com`; used
+   for this check only, the row keeps the address as typed. Rows created more than 36 h ago are skipped first.
 4. `n = max(NEXT_TICKET, max(tickets.ticket) + 1)`; set `NEXT_TICKET = n + 1`. **This Sheet is the only ticket
    counter** (decided 2026-12-03): numbering continues from #1009, nothing else issues numbers, and a request that
    arrives elsewhere gets a row here.
@@ -640,7 +649,14 @@ disposition and the task that owns each fix are in [`docs/tasks/print-desk.md`](
 - **Scale:** sized for tens of tickets a month. Sheet lookups are linear; fine to ~10,000 rows.
 - **Concurrency:** script lock only for gate bookkeeping, counters and ticket allocation (each < 1 s); chunk calls
   touch only their own row. Web app writes after create are single cells, so they never overwrite a status Brian
-  edits at the same moment.
+  edits at the same moment. **Row identity (M1 review #1):** a row number is only a hint, because Brian or the Lead
+  can sort, insert or delete rows between an execution's read and its write. Every write after a read goes through
+  the table's `setByKey(keyHeader, key, rowHint, values)` (tickets by `ticket`, uploads by `upload_id`, outbox by
+  `id`): it uses the hint only if that row's key still matches, else re-finds the key, else writes nothing and logs
+  `ROW_MOVED`. B7/B8 use the same helper.
+- **Outbox exactly-once (M1 review #2):** a sender claims a row `pending` → `sending` (claim time in `sent_at`)
+  under the script lock before calling `MailApp`; a `sending` claim older than 10 minutes (longer than any
+  execution) is treated as `pending` again. So the inline `created` send and `tick` can't both send a row.
 - **Observability:** `log` tab (codes and HTTP statuses only, no secrets/PII), `outbox` statuses, `INTERNAL` refs
   shown to users match `log` rows, the hourly digest (held rows, `EMAIL_SIG`, locks), Apps Script Executions page.
   `GET` health (liveness only) for a monitor (task D2 decides whether to add it).
@@ -685,6 +701,7 @@ disposition and the task that owns each fix are in [`docs/tasks/print-desk.md`](
 | CORS or redirect behaviour changes | low | page shows "desk unavailable"; exit = Cloudflare alternative (ADR 0001) |
 | `getActiveSpreadsheet()` unavailable under `currentonly` in a web app | low-med | `openById` with the `spreadsheets` scope (broader; new security review first, §12.1) |
 | Installable `onEdit` doesn't fire from the Sheets mobile apps (F13) | med | Brian approves from a computer; held rows listed in the digest |
+| Drive API not enabled for the script's default project (F14): `setup()` fails creating folders with HTTP 403 | low-med | Brian enables the Drive advanced service (Services + > Drive API v3) once, after a `security-engineer` check that the manifest's `oauthScopes` stay as in §12.1 |
 | `about.get` gives no `limit` (e.g. unlimited plan) | low | storage check logs and skips; the 100 MB/day cap still bounds growth |
 | Mail quota exhausted by a busy day | med | outbox defers; daily ticket cap |
 | Owner edits sys columns or renames headers | med | header-name mapping, fail-safe `SHEET_SCHEMA` log, owner guide |
