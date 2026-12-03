@@ -216,6 +216,8 @@ an unknown `RATE_LIMITED.scope` like `"day"`.
 2. `submit` `RATE_LIMITED.scope` gains `"email"`: one ticket per email address per day (finding 3).
 3. `upload.chunk` may return `BUSY` (another chunk of the same upload is in flight; finding 15). `upload.start`
    returns `RATE_LIMITED{scope:"day"}` also while uploads are paused for low Drive storage (finding 4).
+   (B4, 2026-12-03: `upload.start` lists `UPLOAD_FAILED`, which §8.1 already required when Drive refuses the
+   session or its URI fails the prefix check; the client treats it like any failed file.)
 4. §6.3: stricter `email` pattern; Unicode format characters (category Cf) stripped from every string (finding 9).
 5. `ticket.get` / `ticket.reply`: the key is verified before any other check, so every other error implies a valid
    link; a ticket closed (`done`/`cancelled`) for 60 days or more is `TICKET_NOT_FOUND` (its files are purged then); `TICKET_CLOSED` is no
@@ -241,7 +243,7 @@ errors BOT_CHECK (hp non-empty; not counted as a fail) · PIN_WRONG · GATE_LOCK
 req  { "v":1, "action":"upload.start", "session":"…", "role":"model"|"photo", "name":"clip.stl", "size":1234567 }
 data { "uploadId":"<32 hex>", "chunkSize":4194304 }
 errors SESSION_INVALID · SESSION_EXPIRED · SESSION_USED · VALIDATION{fields} · FILE_TYPE (extension) ·
-       FILE_TOO_BIG · RATE_LIMITED{scope:"session"|"day"} · BUSY
+       FILE_TOO_BIG · RATE_LIMITED{scope:"session"|"day"} · UPLOAD_FAILED (Drive refused the session, §8.1) · BUSY
 ```
 
 **`upload.chunk`** (sequential per upload; `data` = standard base64 of bytes `[offset, offset+len)`; every chunk
