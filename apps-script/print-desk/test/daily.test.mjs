@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHarness, TEST_PIN, OWNER_EMAIL } from './harness/load.mjs';
-import { makeTicket, unlock, uploadFile, startUpload, asciiStl, sidOf, seedUpload, BASE_REQUEST } from './contract-lib.mjs';
+import { makeTicket, unlock, uploadFile, startUpload, asciiStl, sidOf, seedUpload, setDayCounters, BASE_REQUEST } from './contract-lib.mjs';
 
 const DAY = 24 * 60 * 60 * 1000;
 const GB = 1024 ** 3;
@@ -222,6 +222,27 @@ test('sharing check: owner only is quiet; any other permission logs SHARING and 
   assert.equal(mail.length, 1);
   assert.equal(mail[0].to, OWNER_EMAIL);
   assert.ok(!JSON.stringify(h.rows('log')).includes('anyone@'));
+});
+
+test('M3 review N4: while a sharing alert waits (owner-mail budget spent), nights add no second one', () => {
+  const h = fresh();
+  const root = h.props.api.getProperty('ROOT_FOLDER_ID');
+  h.drive.files.get(root).permissions.push({ id: 'anyone', type: 'anyone', role: 'reader' });
+  setDayCounters(h, { ownerMails: 15 });
+  daily(h);
+  daily(h);
+  const rows = () => h.rows('outbox').filter((o) => o.kind === 'sharing');
+  assert.equal(rows().length, 1);
+  assert.equal(rows()[0].status, 'pending');
+  assert.equal(logCodes(h).filter((c) => c === 'SHARING').length, 2, 'still logged each run');
+  h.clock.advanceDays(1);
+  daily(h);
+  assert.equal(rows().length, 1, 'the waiting alert is sent, not a new one');
+  assert.equal(rows()[0].status, 'sent');
+  assert.equal(h.mail.state.sent.filter((m) => m.subject === 'Print desk: the files folder is shared').length, 1);
+  h.clock.advanceDays(1);
+  daily(h);
+  assert.equal(rows().length, 2, 'still shared the next night: a new alert once the last one went out');
 });
 
 // ---------------------------------------------------------------------------------------------- storage

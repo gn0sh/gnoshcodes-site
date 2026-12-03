@@ -39,6 +39,17 @@ function queueMail_(kind, ticket, ref) {
   return id;
 }
 
+/** The id of an outbox row of this kind still waiting to go out (`pending` or `sending`), or ''. */
+function waitingOutboxId_(kind) {
+  const t = requireTable_('outbox');
+  const rows = t.readRecords();
+  for (let i = 0; i < rows.length; i += 1) {
+    const s = String(rows[i].status);
+    if (String(rows[i].kind) === kind && (s === 'pending' || s === 'sending')) return String(rows[i].id);
+  }
+  return '';
+}
+
 /** Tries to send one outbox row now (by id). True if it was sent (now or before). Never throws. */
 function trySendOutboxRow_(id) {
   try {

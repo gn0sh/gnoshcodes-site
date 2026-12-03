@@ -50,7 +50,7 @@ function runSteps_(job, steps, deadline) {
     }
   }
   if (Date.now() >= deadline) {
-    logEvent_({ level: 'warn', action: job, code: 'JOB_BUDGET', detail: 'stopped during ' + steps[steps.length - 1][0] });
+    logEvent_({ level: 'warn', action: job, code: 'JOB_BUDGET', detail: 'budget ran out by the end of the run; a step may have left work for the next run' });
     return false;
   }
   return true;

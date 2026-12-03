@@ -459,7 +459,9 @@ test('the 4-minute budget: tick stops starting new sends after 4 minutes and the
   tick(h);
   const first = h.mail.state.sent.filter((m) => m.to !== OWNER_EMAIL).length;
   assert.ok(first >= 3 && first <= 4, `sent ${first} before the budget ran out`);
-  assert.ok(h.rows('log').some((l) => l.code === 'JOB_BUDGET'));
+  const budget = h.rows('log').filter((l) => l.code === 'JOB_BUDGET');
+  assert.ok(budget.length);
+  assert.ok(budget.every((l) => !/stopped during/.test(l.detail)), 'M3 review N5: no "stopped during <last step>" after every step ran');
   tick(h);
   assert.equal(h.mail.state.sent.filter((m) => m.to !== OWNER_EMAIL).length, 6, 'the rest on the next tick, none twice');
 });

@@ -578,7 +578,8 @@ function dailySharingCheck_() {
   });
   if (!others.length) return;
   logEvent_({ level: 'error', action: 'daily', code: 'SHARING', detail: others.length + ' extra permission(s)' });
-  trySendOutboxRow_(queueMail_('sharing', '', ''));
+  // One alert at a time: while one waits (e.g. the owner-mail budget is spent), don't queue another each night.
+  trySendOutboxRow_(waitingOutboxId_('sharing') || queueMail_('sharing', '', ''));
 }
 
 // ---------------------------------------------------------------------------------------------- 5. storage
@@ -1625,6 +1626,17 @@ function queueMail_(kind, ticket, ref) {
     last_error: '',
   });
   return id;
+}
+
+/** The id of an outbox row of this kind still waiting to go out (`pending` or `sending`), or ''. */
+function waitingOutboxId_(kind) {
+  const t = requireTable_('outbox');
+  const rows = t.readRecords();
+  for (let i = 0; i < rows.length; i += 1) {
+    const s = String(rows[i].status);
+    if (String(rows[i].kind) === kind && (s === 'pending' || s === 'sending')) return String(rows[i].id);
+  }
+  return '';
 }
 
 /** Tries to send one outbox row now (by id). True if it was sent (now or before). Never throws. */
@@ -3077,7 +3089,7 @@ function runSteps_(job, steps, deadline) {
     }
   }
   if (Date.now() >= deadline) {
-    logEvent_({ level: 'warn', action: job, code: 'JOB_BUDGET', detail: 'stopped during ' + steps[steps.length - 1][0] });
+    logEvent_({ level: 'warn', action: job, code: 'JOB_BUDGET', detail: 'budget ran out by the end of the run; a step may have left work for the next run' });
     return false;
   }
   return true;
