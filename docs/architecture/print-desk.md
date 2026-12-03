@@ -27,6 +27,9 @@ Verified against Google's docs on 2026-12-03 unless marked.
 | F8 | *Community-verified, not in Google docs:* a POST to `/exec` runs `doPost`, then answers 302 to googleusercontent; the browser follows with GET. A `text/plain` POST avoids a CORS preflight and the redirected response is readable cross-origin for *Anyone* deployments | [DEV, Google Workspace devs](https://dev.to/googleworkspace/youre-probably-using-curl-wrong-with-your-google-apps-script-web-app-1ed8), [SO 56502086](https://kaweah.freedombox.rocks/kiwix/content/stackoverflow.com_en_all_2023-11/questions/56502086/google-app-script-web-app-get-and-post-request-blocked-by-cors-policy) | Confirmed at first deploy (task R1) |
 | F9 | *Community, unverified:* `DriveApp.createFile(blob)` fails above ~50 MB; resumable uploads through a web app need the Drive API | [tanaike, 2018](https://tanaikech.github.io/2018/05/17/resumable-upload-for-web-apps-using-google-apps-script) | We use the Drive API; tanaike's version hands the OAuth token to the browser, which we do **not** do |
 | F10 | *Unverified:* exact `doPost` body cap; that `UrlFetchApp` passes `Content-Range` and returns a 308 with `followRedirects:false`; that `SpreadsheetApp.getActiveSpreadsheet()` works in a bound web app under `spreadsheets.currentonly`; that `Utilities.getUuid()` is a v4 UUID from a CSPRNG | none | Checked at first deploy (R1). Fallbacks in §16 |
+| F11 | "Script executions and API requests don't cause triggers to run" (e.g. `Range.setValue()` doesn't fire `onEdit`) | [Triggers, Restrictions](https://developers.google.com/apps-script/guides/triggers) | An installable `onEdit` fires for Brian's edits in the Sheets UI but **not** for the Lead's connector (Sheets API) writes: the basis of the approval signature (§11.2) |
+| F12 | Drive `about.get` is authorized by `drive.file`; it returns `storageQuota` (`limit`, `usage`, `usageInDriveTrash`) | [about.get](https://developers.google.com/workspace/drive/api/reference/rest/v3/about/get) | `daily` can check free space without a broader scope (§11) |
+| F13 | *Unverified:* an installable `onEdit` fires for edits made in the Sheets **mobile** apps | none | Checked in R1. If not, Brian approves from a computer; held rows show in the digest (§11.2) |
 
 The `docs/platform-facts.md` file holds the same list for the repo.
 
@@ -53,7 +56,7 @@ The `docs/platform-facts.md` file holds the same list for the repo.
 | Uploads (`uploads.gs`, `filetypes.gs`, `drive.gs`) | Upload sessions, magic bytes, Drive resumable proxy, staging folder |
 | Tickets (`tickets.gs`, `links.gs`) | Counter, row create, link keys, read model, replies |
 | Mail (`mail.gs`) | Templates, outbox, quota reserve |
-| Triggers (`triggers.gs`) | `tick`: status diff, desk replies, outbox, owner digest, new links, attach retries. `daily`: purge, cleanup, log trim, sharing check |
+| Triggers (`triggers.gs`) | `tick`: status diff, desk replies, outbox, owner digest, new links, attach retries. `daily`: purge, cleanup, log trim, sharing and storage checks. `onOwnerEdit` (installable on-edit): signs owner text Brian writes in the Sheets UI (§11.2) |
 | Sheet layer (`sheet.gs`) | Header-name column maps, cell-level writes, formula-injection escaping |
 | Setup (`setup.gs`) | Idempotent `setup()`, `unlockGate()`, `rotateLinkSecret()`, `sendNow()`, owner menu |
 
@@ -85,7 +88,7 @@ The path is not a secret (the repo is public); the PIN and link keys are the con
 ### 5.1 Script Properties (Project Settings > Script properties)
 | Key | Set by | Value |
 |---|---|---|
-| `PRINT_DESK_PIN` | **Brian only** | the PIN, ≥ 6 characters (else gate closed). Never logged, never returned |
+| `PRINT_DESK_PIN` | **Brian only** | the PIN, ≥ 6 characters and not weak (§7), else gate closed; 8+ characters or a short phrase recommended. Never logged, never returned |
 | `HMAC_SECRET` | `setup()` | 64 hex chars (SHA-256 of two `getUuid()` + time) |
 | `LINK_SECRET` | `setup()` | 64 hex chars, same method; `rotateLinkSecret()` replaces it (kills every link) |
 | `NEXT_TICKET` | `setup()` seeds `1009` | next number |
@@ -93,15 +96,22 @@ The path is not a secret (the repo is public); the PIN and link keys are the con
 | `ROOT_FOLDER_ID`, `STAGING_FOLDER_ID` | `setup()` | Drive folder ids |
 | `GATE_FAILS` | runtime | JSON array of epoch-ms of wrong PINs in the last 15 min |
 | `GATE_LOCKED_UNTIL` | runtime | epoch-ms; deleting it (or `unlockGate()`) unlocks |
-| `DAY_COUNTERS` | runtime | `{"day":"2026-12-03","tickets":0,"uploadBytes":0,"replies":0}` (script time zone) |
+| `GATE_LOCK_MAILED_AT` | runtime | epoch-ms of the last `lockout` email (at most one per 24 h, §7) |
+| `DAY_COUNTERS` | runtime | `{"day":"2026-12-03","tickets":0,"uploadBytes":0,"replies":0,"ownerMails":0}` (script time zone); `uploadBytes` counts bytes **received**, not declared (§8.1) |
+| `LAST_DIGEST_AT` | runtime | epoch-ms of the last `owner_digest` (at most one per hour, §9) |
+| `UPLOADS_PAUSED` | `daily` | `low-storage` while Drive free space < 2 GB (§11); cleared by `daily` at ≥ 2.5 GB |
+| `UPLOAD_URI_<uploadId>` | runtime | Drive resumable session URI (§8.1); deleted on complete, fail or purge. **Never in the Sheet** |
 | `DESK_OPEN` | Brian, optional | `false` closes the gate (`GATE_CLOSED`) |
 | `OWNER_DIGEST` | Brian, optional | `off` stops digest emails |
-| `LIMIT_TICKETS_PER_DAY` / `LIMIT_UPLOAD_MB_PER_DAY` / `LIMIT_REPLIES_PER_DAY` | optional | defaults 15 / 300 / 100 |
+| `LIMIT_TICKETS_PER_DAY` / `LIMIT_UPLOAD_MB_PER_DAY` / `LIMIT_REPLIES_PER_DAY` | optional | defaults 15 / 100 / 100 |
+| `LIMIT_REPLIES_PER_TICKET_PER_DAY` / `LIMIT_OWNER_MAILS_PER_DAY` | optional | defaults 10 / 15 |
 
 ### 5.2 Sheet "Print Desk inbox"
 Code finds columns **by header name** (row 1) on every run, so columns may be moved but **never renamed**. A missing
 header makes the affected step log `SHEET_SCHEMA` and do nothing (fail safe). Columns prefixed `sys_` belong to the
-script; humans and the Lead don't edit them. `setup()` writes these headers in this order.
+script; humans and the Lead don't edit them. `setup()` writes these headers in this order. Every column the app
+writes as text gets number format `@` (plain text) and every string the app writes is escaped (§13), whoever wrote it
+first. **Owner** below means Brian in the Sheets UI; **Lead** writes are limited to §12.4.
 
 **`tickets`** (one row per ticket; the web app writes whole rows only on create, then single cells)
 | # | Header | Type | Written by | Notes |
@@ -121,9 +131,9 @@ script; humans and the Lead don't edit them. `setup()` writes these headers in t
 | 13 | `notes` | text | app | |
 | 14 | `files` | text | app | e.g. `model: clip.stl (1.2 MB); photos: 2` |
 | 15 | `folder_url` | text | app | Drive folder webViewLink |
-| 16 | `filament_cost` | text | **owner/Lead** | free text, e.g. `$1.40 (45 g PETG)`; blank hides the cost row |
-| 17 | `ready_note` | text | **owner/Lead** | pickup note shown in the Ready banner |
-| 18 | `send_new_link` | checkbox | **owner/Lead** | tick to revoke the old link and email a new one |
+| 16 | `filament_cost` | text | **owner only** | free text ≤ 80 chars, e.g. `$1.40 (45 g PETG)`; blank, unsigned or over the cap hides the cost row (§11.2) |
+| 17 | `ready_note` | text | **owner only** | pickup note ≤ 500 chars, shown in the Ready banner and email only when signed (§11.2) |
+| 18 | `send_new_link` | checkbox | **owner only** | tick to revoke the old link and email a new one (to the signed address, §9) |
 | 19 | `created_at` | datetime | app | |
 | 20 | `last_activity_at` | datetime | app | requester reply, desk reply email, status change |
 | 21 | `sys_status_notified` | text | app | last status the tick processed |
@@ -135,16 +145,19 @@ script; humans and the Lead don't edit them. `setup()` writes these headers in t
 | 27 | `sys_session_id` | text | app | session that created it (idempotent submit) |
 | 28 | `sys_owner_notified_at` | datetime | app | included in a digest |
 | 29 | `sys_folder_id` | text | app | Drive folder id |
+| 30 | `sys_email_sig` | text | app | `sig(["email", n, lower(requester_email)])` written at create (§9). Mismatch = send nothing |
+| 31 | `sys_owner_sig` | text | app (`onOwnerEdit`) | `sig(["owner", n, ready_note, filament_cost])` (§11.2) |
 
 **`messages`**
 | # | Header | Written by | Notes |
 |---|---|---|---|
-| 1 | `ticket` | app / **owner/Lead** | |
-| 2 | `author` | app / **owner/Lead** | `requester` (app only), `desk`, `note` (private, never shown or emailed) |
-| 3 | `body` | app / **owner/Lead** | ≤ 2,000 chars from requesters; desk bodies unbounded but the page shows 5,000 |
+| 1 | `ticket` | app / owner / Lead | |
+| 2 | `author` | app / owner / Lead | `requester` (app only); `desk` (owner only, shown and emailed once signed); `draft` (Lead's proposed desk reply, never shown or emailed); `note` (private, never shown or emailed; owner or Lead) |
+| 3 | `body` | app / owner / Lead | ≤ 2,000 chars, requester and desk alike; a longer desk body is held, never truncated (§11.2) |
 | 4 | `created_at` | app / blank | blank on owner/Lead rows; tick fills it |
 | 5 | `sys_msg_id` | app | requester: client-supplied UUID (dedupe); desk/note: tick assigns |
 | 6 | `sys_emailed_at` | app | desk: emailed to requester; requester: included in owner digest |
+| 7 | `sys_approved_sig` | app (`onOwnerEdit`) | desk rows: `sig(["desk", ticket, body])`; blank or mismatched = held (§11.2) |
 
 **`uploads`**
 | # | Header | Notes |
@@ -160,20 +173,25 @@ script; humans and the Lead don't edit them. `setup()` writes these headers in t
 | 9 | `status` | `open` `complete` `attached` `failed` `purged` |
 | 10 | `drive_file_id` | set on completion |
 | 11 | `created_at` | |
-| 12 | `sys_upload_uri` | Drive resumable session URI; cleared on complete/fail/purge |
+
+The Drive session URI is **not** a column: it lives in Script Properties `UPLOAD_URI_<uploadId>` (§5.1, §8.1).
 
 **`outbox`**: `id`, `created_at`, `kind` (`created` `printing` `ready` `reply` `new_link` `owner_digest` `lockout`),
 `ticket`, `ref` (message id for `reply`), `to`, `status` (`pending` `sent` `failed`), `attempts`, `sent_at`,
 `last_error`. **No body and no link are stored**; both are rendered at send time.
 
-**`log`**: `at`, `level` (`info` `warn` `error`), `action`, `ticket`, `code`, `detail`. Never holds a PIN, session
-token, link key, upload URI, email body or email address. Trimmed to the newest 5,000 rows daily.
+**`log`**: `at`, `level` (`info` `warn` `error`), `action`, `ticket`, `code`, `detail`. `detail` holds only an error
+code, an HTTP status and the `INTERNAL` ref, never an exception message or stack (they can carry URIs, addresses or
+input). The writer drops any field named `pin`, `session`, `key`, `data`, `uri`, `email` or `body`, and the same rule
+applies to `console.*`. Never holds a PIN, session token, link key, upload URI, email body or email address. Trimmed
+to the newest 5,000 rows daily.
 
 ### 5.3 Fixed lists (`00_config.gs`, mirrored in `js/validate.js`)
 - Kinds: `new print`, `reprint`, `fix`, `other`.
 - Statuses: main path `new reviewing queued printing ready done`; side states `waiting`, `cancelled`.
-- Palette (starter, until Brian lists his filaments): `black white gray silver red orange yellow green blue purple
-  pink brown gold clear`, plus `any`. Each has a hex swatch in `js/validate.js` only.
+- Palette (**decided: ship this starter palette**; Brian edits the one list in `00_config.gs` and `js/validate.js`
+  when he names his filaments): `black white gray silver red orange yellow green blue purple pink brown gold clear`,
+  plus `any`. Each has a hex swatch in `js/validate.js` only.
 
 ### 5.4 Drive
 `Print Desk files/` (created by `setup()` via the REST API, private, owned by Brian) contains `_staging/` and one
@@ -188,12 +206,26 @@ body = JSON. `GET <API_URL>` answers `health` only. The response is always HTTP 
 { "ok": false, "error": { "code": "PIN_WRONG", "message": "That PIN didn't work.", ...extra } }
 ```
 Every request: `{ "v": 1, "action": "<name>", ... }`. Unknown `v`/`action`, bad JSON, or a body over 6,000,000
-characters → `BAD_REQUEST`. `message` is plain English safe to show; clients branch on `code` only.
+characters → `BAD_REQUEST`. `message` is plain English safe to show; clients branch on `code` only. Clients treat
+an unknown `RATE_LIMITED.scope` like `"day"`.
+
+**Changes from security review S1 (2026-12-03).** Shapes are unchanged except items 1 and 2; B1 updates
+`contract/examples.json` for all of them.
+1. `health` data drops `gate`: now `{ "service":"print-desk", "v":1 }` (finding 5). Clients must not read gate state from it.
+2. `submit` `RATE_LIMITED.scope` gains `"email"`: one ticket per email address per day (finding 3).
+3. `upload.chunk` may return `BUSY` (another chunk of the same upload is in flight; finding 15). `upload.start`
+   returns `RATE_LIMITED{scope:"day"}` also while uploads are paused for low Drive storage (finding 4).
+4. §6.3: stricter `email` pattern; Unicode format characters (category Cf) stripped from every string (finding 9).
+5. `ticket.get` / `ticket.reply`: the key is verified before any other check, so every other error implies a valid
+   link; a ticket closed (`done`/`cancelled`) for 60 days or more is `TICKET_NOT_FOUND` (its files are purged then); `TICKET_CLOSED` is no
+   longer produced in v1 but stays in the list (clients keep handling it) (findings 10, 13).
+6. `ticket.get` content: `messages` omit `draft` and unsigned or over-cap `desk` rows; `readyNote` / `filamentCost`
+   are `null` unless Brian's signature matches (finding 1). Desk bodies ≤ 2,000 chars (was "page shows 5,000").
+7. `gate.unlock`: a weak PIN in the property also gives `GATE_CLOSED` (finding 7).
 
 ### 6.1 Actions
 **`health`** (also `GET`)
-`{v,action:"health"}` → `{ "service":"print-desk", "v":1, "gate":"open"|"unavailable" }` (`unavailable` = closed or
-locked; no reason given).
+`{v,action:"health"}` → `{ "service":"print-desk", "v":1 }`. Says nothing about the gate (closed, locked or open).
 
 **`gate.unlock`**
 ```
@@ -218,7 +250,7 @@ req  { "v":1, "action":"upload.chunk", "session":"…", "uploadId":"…", "offse
 data { "received":4194304, "complete":false }        // complete:true on the last chunk
 errors SESSION_* · UPLOAD_NOT_FOUND (unknown, other session, or failed) · UPLOAD_OFFSET {expectedOffset} ·
        FILE_TYPE (magic bytes, offset 0) · FILE_TOO_BIG (past declared size) · UPLOAD_FAILED (Drive error; restart
-       from upload.start)
+       from upload.start) · BUSY (a chunk of this upload is already in flight)
 ```
 Retry rule: on a network error resend the same chunk; if the answer is `UPLOAD_OFFSET`, continue from
 `expectedOffset` (the earlier send landed).
@@ -233,7 +265,7 @@ req  { "v":1, "action":"submit", "session":"…", "hp":"",
 data { "ticket":1009, "url":"https://gnoshcodes.com/desk-<slug>/ticket.html#1009.<key>",
        "emailed":true|false, "replayed":false }
 errors SESSION_INVALID · SESSION_EXPIRED · BOT_CHECK · VALIDATION{fields} · UPLOAD_INCOMPLETE{uploadIds} ·
-       RATE_LIMITED{scope:"day"} · BUSY
+       RATE_LIMITED{scope:"day"|"email"} · BUSY
 ```
 Idempotent per session: a second `submit` with the same session returns the same ticket and URL with
 `"replayed":true` and changes nothing (covers a lost response). `emailed` is false when the created email is queued
@@ -250,19 +282,23 @@ data { "ticket":1009, "title":"…", "kind":"new print", "status":"printing",
        "files":[{"role":"model","name":"clip.stl"},{"role":"photo","name":"photo 1.jpg"}], "filesRemoved":false,
        "canReply":true,
        "messages":[{"id":"…","author":"requester"|"desk","body":"…","at":"…Z"}] }
-errors TICKET_NOT_FOUND (bad format, unknown number, wrong key, revoked key: all the same)
+errors TICKET_NOT_FOUND (bad format, unknown number, wrong key, revoked key, blank or short nonce, closed
+       ≥ 60 days: all the same)
 ```
-`messages` excludes `note` rows and desk rows whose `created_at` is still blank (not yet picked up by tick, so the
-page and the email agree). Unknown status values are returned as `"reviewing"`.
+`messages` excludes `note` and `draft` rows, and `desk` rows that are not signed (§11.2), are over 2,000 chars, or
+whose `created_at` is still blank (not yet picked up by tick, so the page and the email agree). `readyNote` and
+`filamentCost` are `null` unless `sys_owner_sig` matches and they are within their caps (500 / 80 chars). Unknown
+status values are returned as `"reviewing"`. `canReply` is true whenever the ticket is found.
 
 **`ticket.reply`**
 ```
 req  { "v":1, "action":"ticket.reply", "ticket":1009, "key":"…", "body":"≤2000 chars", "clientMsgId":"<uuid>", "hp":"" }
 data { "message":{ "id":"<clientMsgId>", "author":"requester", "body":"…", "at":"…Z" } }
-errors TICKET_NOT_FOUND · BOT_CHECK · VALIDATION · TICKET_CLOSED (files purged) ·
+errors TICKET_NOT_FOUND · BOT_CHECK · VALIDATION · TICKET_CLOSED (not produced in v1) ·
        RATE_LIMITED{scope:"ticket"|"day"} · BUSY
 ```
-Idempotent on `clientMsgId` (a repeat returns the existing message).
+Order: format + key check first (`TICKET_NOT_FOUND`), then `hp`, validation, caps. Idempotent on `clientMsgId` (a
+repeat returns the existing message). `scope:"ticket"` = more than 10 replies on this ticket today.
 
 ### 6.2 Error codes
 | Code | Meaning | Client does |
@@ -271,7 +307,7 @@ Idempotent on `clientMsgId` (a repeat returns the existing message).
 | `BOT_CHECK` | honeypot filled or submit < 15 s after `gate.unlock` | "Please check your request and try again in a moment"; keep form |
 | `PIN_WRONG` | wrong PIN | "That PIN didn't work" |
 | `GATE_LOCKED` | lockout; `retryAfter` ISO time | show the time; no retry before it |
-| `GATE_CLOSED` | PIN unset/short or `DESK_OPEN=false` | "The desk is closed right now" |
+| `GATE_CLOSED` | PIN unset, short or weak, or `DESK_OPEN=false` | "The desk is closed right now" |
 | `SESSION_INVALID` / `SESSION_EXPIRED` | bad signature, PIN changed, or past `expiresAt` | ask for the PIN again, keep form, resume |
 | `SESSION_USED` | session already made a ticket (only `upload.*`) | ask for the PIN again |
 | `VALIDATION` | `fields: { "<name>": "<reason code>" }` (reasons: `required too_long invalid out_of_range`) | mark fields |
@@ -279,10 +315,10 @@ Idempotent on `clientMsgId` (a repeat returns the existing message).
 | `UPLOAD_NOT_FOUND` / `UPLOAD_FAILED` | | restart that file from `upload.start` |
 | `UPLOAD_OFFSET` | `expectedOffset` | continue from it |
 | `UPLOAD_INCOMPLETE` | `uploadIds` not complete/owned | re-upload those |
-| `RATE_LIMITED` | `scope` | "The desk is busy today, try tomorrow" / "Too many replies today" |
+| `RATE_LIMITED` | `scope`: `day` `session` `email` `ticket` | "The desk is busy today, try tomorrow" / "You already sent a request today with this email" / "Too many replies today" |
 | `TICKET_NOT_FOUND` | | "We couldn't find that ticket. Check the link." |
-| `TICKET_CLOSED` | | hide reply box |
-| `BUSY` | lock wait > 10 s | retry once after 2 s |
+| `TICKET_CLOSED` | not produced in v1 (kept for compatibility) | hide reply box |
+| `BUSY` | lock wait > 10 s, or a chunk of the same upload in flight | retry once after 2 s |
 | `INTERNAL` | unexpected exception (logged with a short id in `detail`, returned as `ref`) | "Something went wrong (ref …)" |
 
 ### 6.3 Field validation (server is the authority; `js/validate.js` mirrors it)
@@ -297,9 +333,10 @@ Idempotent on `clientMsgId` (a repeat returns the existing message).
 | `needBy` | optional `yyyy-mm-dd`, today (script tz) to today + 365 |
 | `notes` | ≤ 2,000 chars |
 | `name` | required, 1-80 chars |
-| `email` | required, ≤ 254, `^[^\s@]+@[^\s@]+\.[^\s@]+$`, no CR/LF |
+| `email` | required, ≤ 254, `^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$` (ASCII only; no CR/LF by construction) |
 | cross-field | `kind == "new print"` needs `modelLink` or a `model` upload; ≤ 1 model, ≤ 3 photos |
-All strings: NFC-normalized, control characters except `\n` removed, trimmed.
+All strings: NFC-normalized, control characters except `\n` removed, Unicode format characters (category Cf, e.g.
+zero-width and bidi controls; regex `\p{Cf}`) removed, trimmed. Same rule for owner text the app reads back.
 
 ## 7. Gate, lockout and sessions
 `gate.unlock`, under the script lock (`tryLock(10000)`, else `BUSY`):
