@@ -96,6 +96,7 @@ function makeTable_(name, sheet, cols) {
 
   function sameKey(cell, key) {
     if (typeof key === 'number') return cell !== '' && cell !== null && Number(cell) === key;
+    if (isDate_(key)) return isDate_(cell) && cell.getTime() === key.getTime();
     return String(cell) === String(key);
   }
 
@@ -104,18 +105,44 @@ function makeTable_(name, sheet, cols) {
    * Row numbers go stale whenever someone sorts, inserts or deletes rows in the Sheet (the owner, the Lead) while
    * an execution is between its read and its write, so a row number is only a hint: it is used if its key still
    * matches, else the column is searched again. 0 if the record is gone.
+   * Composite keys (rows without an id of their own, e.g. a `messages` row before tick gives it a sys_msg_id):
+   * `keyHeader` and `keyValue` are equal-length arrays and every cell must match; '' then matches a blank cell.
    */
   function locate(keyHeader, keyValue, rowHint) {
-    if (keyValue === '' || keyValue === null || keyValue === undefined) return 0;
+    const composite = Array.isArray(keyHeader);
+    const headers = composite ? keyHeader : [keyHeader];
+    const keys = composite ? keyValue : [keyValue];
+    if (!Array.isArray(keys) || keys.length !== headers.length || !headers.length) return 0;
+    const blank = function (v) {
+      return v === '' || v === null || v === undefined;
+    };
+    if (!composite && blank(keyValue)) return 0;
+    if (keys.some(function (v) {
+      return v === null || v === undefined;
+    }) || keys.every(blank)) return 0;
     const last = sheet.getLastRow();
-    const col = colOf(keyHeader);
-    if (rowHint >= 2 && rowHint <= last && sameKey(unescapeCell_(sheet.getRange(rowHint, col).getValue()), keyValue)) {
-      return rowHint;
+    const keyCols = headers.map(colOf);
+    const matches = function (cells) {
+      for (let k = 0; k < keys.length; k += 1) {
+        if (!sameKey(unescapeCell_(cells[k]), keys[k])) return false;
+      }
+      return true;
+    };
+    if (rowHint >= 2 && rowHint <= last) {
+      const cells = keyCols.map(function (c) {
+        return sheet.getRange(rowHint, c).getValue();
+      });
+      if (matches(cells)) return rowHint;
     }
     if (last < 2) return 0;
-    const values = sheet.getRange(2, col, last - 1, 1).getValues();
-    for (let i = 0; i < values.length; i += 1) {
-      if (sameKey(unescapeCell_(values[i][0]), keyValue)) return i + 2;
+    const columns = keyCols.map(function (c) {
+      return sheet.getRange(2, c, last - 1, 1).getValues();
+    });
+    for (let i = 0; i < last - 1; i += 1) {
+      const cells = columns.map(function (col) {
+        return col[i][0];
+      });
+      if (matches(cells)) return i + 2;
     }
     return 0;
   }
@@ -141,7 +168,7 @@ function makeTable_(name, sheet, cols) {
         logEvent_({
           level: 'warn',
           action: 'sheet',
-          ticket: name === 'tickets' ? keyValue : '',
+          ticket: name === 'tickets' && !Array.isArray(keyHeader) ? keyValue : '',
           code: 'ROW_MOVED',
           detail: name + ': record gone, not written: ' + Object.keys(values).join(','),
         });

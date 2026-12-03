@@ -76,6 +76,24 @@ export function createHarness(opts = {}) {
     return { sheet, colNumber: i + 1 };
   }
 
+  /** Fires every installable on-edit trigger with an edit event (F11). `user` null = Apps Script withheld it. */
+  function fireEdit(range, { value, oldValue, user }) {
+    const e = {
+      authMode: 'FULL',
+      range,
+      source: sheets.ss,
+      user: { getEmail: () => (user === null ? '' : user) },
+    };
+    if (value !== undefined) e.value = value;
+    if (oldValue !== undefined) e.oldValue = oldValue;
+    for (const t of script.state.triggers) {
+      if (t.spec.type !== 'onEdit') continue;
+      e.triggerUid = t.getUniqueId();
+      fn(t.getHandlerFunction())(e);
+    }
+    return e;
+  }
+
   function wrapResponse(output) {
     if (!output || typeof output.getContent !== 'function') throw new Error('harness: handler did not return a TextOutput');
     return { mime: output.getMimeType(), body: JSON.parse(output.getContent()) };
@@ -121,25 +139,26 @@ export function createHarness(opts = {}) {
      * Brian typing into a cell in the Sheets UI: the value is stored like typed input, then every installable
      * on-edit trigger fires with an edit event (F11). `col` may be a header name from row 1.
      */
-    uiEdit(sheetName, row, col, value) {
+    uiEdit(sheetName, row, col, value, { user = OWNER_EMAIL } = {}) {
       const { sheet, colNumber } = locate(sheetName, col);
       const range = sheet.getRange(row, colNumber);
       const oldValue = range.getValue();
       range.setValue(value);
-      const e = {
-        authMode: 'FULL',
-        range,
-        source: sheets.ss,
+      return fireEdit(range, {
         value: typeof value === 'string' ? value : String(value),
         oldValue: oldValue === '' ? undefined : String(oldValue),
-        user: { getEmail: () => OWNER_EMAIL },
-      };
-      for (const t of script.state.triggers) {
-        if (t.spec.type !== 'onEdit') continue;
-        e.triggerUid = t.getUniqueId();
-        fn(t.getHandlerFunction())(e);
-      }
-      return e;
+        user,
+      });
+    },
+    /**
+     * A multi-cell UI edit (paste, fill, sort): writes `values` (2-D) at row/col, then fires the on-edit triggers once
+     * for the whole range, like Sheets does (no `value`/`oldValue` on multi-cell edits).
+     */
+    uiEditRange(sheetName, row, col, values, { user = OWNER_EMAIL } = {}) {
+      const { sheet, colNumber } = locate(sheetName, col);
+      const range = sheet.getRange(row, colNumber, values.length, values[0].length);
+      range.setValues(values);
+      return fireEdit(range, { user });
     },
     /** The Lead's connector writing through the Sheets API: same cell write, and no trigger fires (F11). */
     apiWrite(sheetName, row, col, value) {

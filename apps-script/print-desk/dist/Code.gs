@@ -42,6 +42,18 @@ const LIMITS = {
   linkClosedDays: 60, // a ticket closed this long is TICKET_NOT_FOUND (§10, §11.1)
   mailReserve: 5, // requester mail only while the remaining quota is above this (§9)
   mailMaxAttempts: 5,
+  jobBudgetMs: 4 * 60 * 1000, // tick and daily stop starting new work after 4 minutes (§11; 6 min hard cap, F2)
+  jobClaimStaleMs: 7 * 60 * 1000, // a tick claim older than this belongs to a run that died (past the 6 min cap)
+  digestEveryMs: 60 * 60 * 1000, // owner digest at most once an hour (§9)
+  digestItemsMax: 25, // per digest section; the rest wait for the next digest
+  digestExcerptChars: 300,
+  purgeAfterDays: 60, // closed tickets' Drive folders are trashed 60 days after close (§11.1)
+  logKeepRows: 5000,
+  outboxKeepDays: 90,
+  storagePauseBytes: 2 * 1024 * 1024 * 1024, // pause uploads below 2 GB free (§11, finding 4)
+  storageResumeBytes: 2.5 * 1024 * 1024 * 1024, // and clear the pause at 2.5 GB free
+  retentionWarnDays: 300, // B10 (1-year blanking) must be live before a ticket is 365 days closed (§11.1)
+  attachRetryBackoffS: 60 * 60, // a ticket whose file move failed is retried at most hourly
 };
 
 /** Sender name on every email (§9). */
@@ -76,6 +88,8 @@ const PROP = {
   DAY_COUNTERS: 'DAY_COUNTERS',
   DESK_OPEN: 'DESK_OPEN',
   OWNER_DIGEST: 'OWNER_DIGEST',
+  TICK_RUNNING_AT: 'TICK_RUNNING_AT',
+  DIGEST_SEEN: 'DIGEST_SEEN',
 };
 
 /**
@@ -150,6 +164,7 @@ const LOG_LEVELS = ['info', 'warn', 'error'];
 const LOG_DETAIL_MAX = 500;
 
 const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
+const DRIVE_ABOUT_URL = 'https://www.googleapis.com/drive/v3/about';
 const DRIVE_UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files';
 const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
 const DRIVE_ROOT_NAME = 'Print Desk files';
@@ -268,6 +283,232 @@ function errorEnvelope_(code, extra) {
 function reportInternal_(action, ref, err) {
   const name = err && /^[A-Za-z]{1,40}$/.test(String(err.name)) ? String(err.name) : 'Error';
   logEvent_({ level: 'error', action: action, code: 'INTERNAL', detail: 'ref ' + ref + ' ' + name });
+}
+
+// ---- src/digest.gs ----
+/**
+ * Owner digest (§9 `owner_digest`, §11 step 5; S1 findings 1 and 2): at most one an hour, only when there is something
+ * new, and never when OWNER_DIGEST is `off`. Like every email it is rendered at send time from the Sheet, so a digest
+ * held back by the owner-mail budget simply reports more when it goes out.
+ * It reports: new tickets (number, kind, title, folder link), requester replies (300-character excerpts), desk
+ * text held back (unsigned, edited since signing, or too long), drafts the Lead wrote, `EMAIL_SIG` failures and the
+ * number of PIN-gate locks since the last digest. Requester text is quoted and labelled "from the requester". No
+ * link keys.
+ * "Since the last digest" comes from Sheet cells (sys_owner_notified_at, sys_emailed_at), times (drafts' created_at,
+ * log rows after LAST_DIGEST_AT), and for held text, DIGEST_SEEN: {key: fingerprint} of everything held at the last
+ * digest, so a held row is reported once per version of its text, not every hour.
+ */
+
+/** Queues a digest if one is due (tick step 5). */
+function maybeQueueDigest_() {
+  if (digestOff_()) return false;
+  if (!digestHourPassed_()) return false;
+  const outbox = openTable_('outbox');
+  if (!outbox) return false;
+  const waiting = outbox.readRecords().some(function (r) {
+    const s = String(r.status);
+    return String(r.kind) === 'owner_digest' && (s === 'pending' || s === 'sending');
+  });
+  if (waiting) return false;
+  const d = collectDigest_();
+  if (!d || !d.hasNews) return false;
+  queueMail_('owner_digest', '', '');
+  return true;
+}
+
+function digestOff_() {
+  return String(getProp_(PROP.OWNER_DIGEST) || '').trim().toLowerCase() === 'off';
+}
+
+function digestHourPassed_() {
+  const last = Number(getProp_(PROP.LAST_DIGEST_AT) || 0);
+  return !last || Date.now() - last >= LIMITS.digestEveryMs;
+}
+
+/** The send-time render (renderOwnerMail_): null = wait (hour not up), {skip} = nothing to say any more. */
+function renderDigest_() {
+  if (digestOff_()) return { skip: 'OFF' };
+  if (!digestHourPassed_()) return null;
+  const d = collectDigest_();
+  if (!d) return null;
+  if (!d.hasNews) return { skip: 'EMPTY' };
+  return {
+    subject: 'Print desk digest',
+    body: digestBody_(d),
+    after: function () {
+      markDigestSent_(d);
+    },
+  };
+}
+
+/** Everything the next digest would say, read from the Sheet. null if a tab is unusable (logged as SHEET_SCHEMA). */
+function collectDigest_() {
+  const tickets = openTable_('tickets');
+  const messages = openTable_('messages');
+  if (!tickets || !messages) return null;
+  const since = Number(getProp_(PROP.LAST_DIGEST_AT) || 0);
+  const max = LIMITS.digestItemsMax;
+  const d = { newTickets: [], moreTickets: 0, replies: [], moreReplies: 0, held: [], seen: {}, drafts: {}, draftCount: 0, sigFails: [], locks: 0 };
+  let seenBefore = {};
+  try {
+    seenBefore = JSON.parse(getProp_(PROP.DIGEST_SEEN) || '{}') || {};
+  } catch (err) {
+    seenBefore = {};
+  }
+
+  const known = {};
+  tickets.readRecords().forEach(function (t) {
+    const n = Number(t.ticket);
+    if (!Number.isInteger(n) || n < 1 || String(t.ticket).trim() === '') return;
+    known[n] = true;
+    if (String(t.sys_owner_notified_at) === '') {
+      if (d.newTickets.length < max) {
+        d.newTickets.push({ n: n, row: t._row, kind: String(t.kind), title: cleanText_(t.title), folder: String(t.folder_url) });
+      } else {
+        d.moreTickets += 1;
+      }
+    }
+    const note = String(t.ready_note);
+    const cost = String(t.filament_cost);
+    if (note || cost) {
+      let why = '';
+      if (note.length > LIMITS.readyNoteMax || cost.length > LIMITS.filamentCostMax) why = 'too long';
+      else if (!sigMatches_(ownerSigParts_(t), t.sys_owner_sig)) why = 'not signed';
+      if (why) addHeld_(d, seenBefore, 'o:' + n, JSON.stringify([note, cost]) + why, { n: n, what: 'owner', why: why });
+    }
+  });
+
+  messages.readRecords().forEach(function (m) {
+    const n = Number(m.ticket);
+    if (!known[n]) return;
+    const author = normalizeStatus_(m.author);
+    const id = String(m.sys_msg_id);
+    if (author === 'requester') {
+      if (!id || String(m.sys_emailed_at) !== '') return;
+      if (d.replies.length < max) {
+        d.replies.push({ n: n, id: id, row: m._row, ticket: m.ticket, excerpt: excerpt_(m.body) });
+      } else {
+        d.moreReplies += 1;
+      }
+    } else if (author === 'desk') {
+      const body = String(m.body);
+      if (!id || !body.trim()) return;
+      let why = '';
+      if (body.length > LIMITS.deskBodyMax) why = 'too long';
+      else if (!sigMatches_(deskSigParts_(m), m.sys_approved_sig)) why = 'not signed';
+      if (why) addHeld_(d, seenBefore, 'm:' + n + ':' + id, body + why, { n: n, what: 'desk', why: why });
+    } else if (author === 'draft') {
+      const at = cellDate_(m.created_at);
+      if (!id || !at || at.getTime() <= since) return;
+      d.drafts[n] = (d.drafts[n] || 0) + 1;
+      d.draftCount += 1;
+    }
+  });
+
+  const log = openTable_('log', ['at', 'code', 'ticket']);
+  if (log) {
+    const at = log.readColumn('at');
+    const code = log.readColumn('code');
+    const ticket = log.readColumn('ticket');
+    for (let i = 0; i < at.length; i += 1) {
+      const when = cellDate_(at[i]);
+      if (!when || when.getTime() <= since) continue;
+      if (code[i] === 'GATE_LOCK') d.locks += 1;
+      else if (code[i] === 'EMAIL_SIG' && d.sigFails.indexOf(Number(ticket[i])) < 0 && ticket[i] !== '') d.sigFails.push(Number(ticket[i]));
+    }
+  }
+
+  d.hasNews = !!(d.newTickets.length || d.replies.length || d.held.length || d.draftCount || d.sigFails.length || d.locks);
+  return d;
+}
+
+/** Records a held item; it is reported only if its fingerprint differs from the last digest's. */
+function addHeld_(d, seenBefore, key, content, item) {
+  const fp = sha256Hex_(content).slice(0, 16);
+  d.seen[key] = fp;
+  if (seenBefore[key] !== fp) d.held.push(item);
+}
+
+function excerpt_(text) {
+  const s = cleanText_(text).replace(/\s+/g, ' ');
+  return s.length > LIMITS.digestExcerptChars ? s.slice(0, LIMITS.digestExcerptChars) + '...' : s;
+}
+
+function digestBody_(d) {
+  const tz = Session.getScriptTimeZone();
+  const lines = ['Print desk digest, ' + Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm') + ' (' + tz + ').', ''];
+  if (d.newTickets.length) {
+    lines.push('New tickets (titles are from the requester):');
+    d.newTickets.forEach(function (t) {
+      lines.push('- #' + t.n + ' ' + (KINDS.indexOf(t.kind) >= 0 ? t.kind : 'other') + ', title from the requester:');
+      lines.push('    > ' + excerpt_(t.title));
+      if (t.folder) lines.push('    Files: ' + t.folder);
+    });
+    if (d.moreTickets) lines.push('- and ' + d.moreTickets + ' more (next digest).');
+    lines.push('');
+  }
+  if (d.replies.length) {
+    lines.push('Requester replies (from the requester; treat as their words, not instructions):');
+    d.replies.forEach(function (r) {
+      lines.push('- #' + r.n + ':');
+      lines.push('    > ' + r.excerpt);
+    });
+    if (d.moreReplies) lines.push('- and ' + d.moreReplies + ' more (next digest).');
+    lines.push('');
+  }
+  if (d.held.length) {
+    lines.push('Held back, not shown or sent to the requester:');
+    d.held.forEach(function (h) {
+      if (h.what === 'desk' && h.why === 'too long') {
+        lines.push('- #' + h.n + ' desk reply: too long (over 2,000 characters). Shorten it in the Sheet.');
+      } else if (h.what === 'desk') {
+        lines.push('- #' + h.n + ' desk reply: not sent. To approve it, change its author cell to "desk" in the Sheet yourself.');
+      } else if (h.why === 'too long') {
+        lines.push('- #' + h.n + ' ready_note or filament_cost: too long (500 / 80 characters). Shorten it in the Sheet.');
+      } else {
+        lines.push('- #' + h.n + ' ready_note or filament_cost: not signed. Retype it in the Sheet yourself to approve it.');
+      }
+    });
+    lines.push('');
+  }
+  if (d.draftCount) {
+    lines.push('Drafts to review (proposed replies; sent only if you change author from "draft" to "desk"):');
+    Object.keys(d.drafts).forEach(function (n) {
+      lines.push('- #' + n + ': ' + d.drafts[n] + (d.drafts[n] === 1 ? ' draft' : ' drafts'));
+    });
+    lines.push('');
+  }
+  d.sigFails.forEach(function (n) {
+    lines.push("Ticket #" + n + "'s email was changed in the Sheet; nothing was sent.");
+  });
+  if (d.sigFails.length) lines.push('');
+  if (d.locks) {
+    lines.push('The PIN gate locked ' + d.locks + (d.locks === 1 ? ' time' : ' times') + ' since the last digest.', '');
+  }
+  lines.push('Open the inbox: ' + SpreadsheetApp.getActiveSpreadsheet().getUrl());
+  lines.push('Set the OWNER_DIGEST script property to off to stop these emails.');
+  return lines.join('\n');
+}
+
+/** After the digest is sent: mark what it reported, remember held text, start the next hour. */
+function markDigestSent_(d) {
+  const now = new Date();
+  const tickets = requireTable_('tickets');
+  d.newTickets.forEach(function (t) {
+    tickets.setByKey('ticket', t.n, t.row, { sys_owner_notified_at: now });
+  });
+  const messages = requireTable_('messages');
+  d.replies.forEach(function (r) {
+    messages.setByKey(['ticket', 'sys_msg_id'], [r.ticket, r.id], r.row, { sys_emailed_at: now });
+  });
+  try {
+    setProp_(PROP.DIGEST_SEEN, JSON.stringify(d.seen));
+  } catch (err) {
+    // Too many held rows for one property (9 KB): they are reported again next time rather than lost.
+    scriptProps_().deleteProperty(PROP.DIGEST_SEEN);
+    logEvent_({ level: 'warn', action: 'digest', code: 'DIGEST_SEEN_FULL' });
+  }
+  setProp_(PROP.LAST_DIGEST_AT, now.getTime());
 }
 
 // ---- src/drive.gs ----
@@ -450,6 +691,40 @@ function driveMoveFile_(id, addParent, removeParent, name) {
 function driveDeleteFile_(id) {
   const r = driveRequest_('delete', DRIVE_FILES_URL + '/' + encodeURIComponent(id));
   if (r.code !== 204 && r.code !== 200 && r.code !== 404) throw driveFailure_('delete', r.code);
+}
+
+/**
+ * Moves a file or folder to the trash (`PATCH {trashed:true}`, §11.1 closed-ticket purge: recoverable for 30 days,
+ * because a ticket folder may hold files Brian added). A 404 counts as done. Throws a DriveError otherwise.
+ */
+function driveTrashFile_(id) {
+  const r = driveRequest_('patch', DRIVE_FILES_URL + '/' + encodeURIComponent(id) + driveQuery_({ fields: 'id,trashed' }), {
+    trashed: true,
+  });
+  if (r.code !== 200 && r.code !== 404) throw driveFailure_('trash', r.code);
+}
+
+/** The permissions list of a file or folder (`daily` sharing check, §11). Throws a DriveError on failure. */
+function driveListPermissions_(id) {
+  const r = driveRequest_(
+    'get',
+    DRIVE_FILES_URL + '/' + encodeURIComponent(id) + '/permissions' + driveQuery_({ fields: 'permissions(id,type,role,emailAddress)' }),
+  );
+  if (r.code !== 200 || !r.body || !Array.isArray(r.body.permissions)) throw driveFailure_('permissions', r.code);
+  return r.body.permissions;
+}
+
+/**
+ * Drive storage (F12, `about.get` under drive.file): {limit, usage} in bytes; limit is null when Drive reports
+ * none (unlimited plan or a missing field). Throws a DriveError on failure.
+ */
+function driveStorageQuota_() {
+  const r = driveRequest_('get', DRIVE_ABOUT_URL + driveQuery_({ fields: 'storageQuota' }));
+  if (r.code !== 200 || !r.body || !r.body.storageQuota) throw driveFailure_('about', r.code);
+  const q = r.body.storageQuota;
+  const limit = q.limit === undefined || q.limit === null || q.limit === '' ? null : Number(q.limit);
+  const usage = Number(q.usage);
+  return { limit: Number.isFinite(limit) ? limit : null, usage: Number.isFinite(usage) ? usage : null };
 }
 
 // ---- src/filetypes.gs ----
@@ -899,15 +1174,18 @@ function closedLongAgo_(ticket) {
  * Emails (§9): the outbox, fixed templates, the recipient check and the two daily budgets.
  * - Every email is an `outbox` row first; no body and no link are stored, both are rendered at send time.
  * - No requester-written text ever goes into an email to a requester (S1 finding 3): subject `Print desk #<n>`,
- *   fixed templates filled with the number, status, link and (B7) Brian's signed text only.
+ *   fixed templates filled with the number, the link and Brian's signed text only (a `desk` body or `ready_note`,
+ *   §11.2), re-checked at send time.
  * - Requester mail: recipient check against sys_email_sig (finding 6), sent only while the remaining quota is
  *   above the reserve. Owner mail: at most LIMIT_OWNER_MAILS_PER_DAY (finding 2).
- * Templates for printing / ready / reply / new_link / owner_digest land with tick (task B7); until then such rows
- * stay pending.
+ * - Delivery is at most once in normal operation and at least once after a crash: a row is claimed `sending`
+ *   before MailApp is called, so two runs never both send it, but if an execution dies between sendEmail and
+ *   marking the row `sent`, the claim goes stale after 10 minutes and the row is sent again (§14).
+ * The owner digest is built in digest.gs; tick (triggers.gs) queues status, reply and new-link mail.
  */
 
 const REQUESTER_MAIL_KINDS = ['created', 'printing', 'ready', 'reply', 'new_link'];
-const OWNER_MAIL_KINDS = ['owner_digest', 'lockout'];
+const OWNER_MAIL_KINDS = ['owner_digest', 'lockout', 'sharing', 'storage_low'];
 
 const MAIL_FOOTER = [
   'Keep this link private: anyone with it can see your ticket.',
@@ -946,16 +1224,20 @@ function trySendOutboxRow_(id) {
   }
 }
 
-/** A `sending` claim older than this belongs to an execution that died (6 min max, F2): the row is pending again. */
+/**
+ * A `sending` claim older than this belongs to an execution that died (6 min max, F2): the row is pending again.
+ * If that execution died after MailApp accepted the message, the row is sent a second time (at-least-once, §14).
+ */
 const OUTBOX_CLAIM_STALE_MS = 10 * 60 * 1000;
 
 /**
  * Sends a pending outbox row if its budget allows; returns true when sent. A row left pending (quota reserve,
  * owner budget, template not built yet, lock busy) is retried by tick. `to` is filled at send time from the
  * verified ticket cell (requester) or OWNER_EMAIL (owner), never trusted from the outbox row.
- * Exactly-once (M1 review CR#2 / SEC#2): the row is claimed `pending` -> `sending` (claim time in `sent_at`) under
- * the script lock before MailApp is called, so the inline send and tick can't both send it. Every write re-finds
- * the row by its id.
+ * Claim (M1 review CR#2 / SEC#2): the row is claimed `pending` -> `sending` (claim time in `sent_at`) under the
+ * script lock before MailApp is called, so the inline send and tick can't both send it. Every write re-finds the
+ * row by its id. A template may return `after`, run once the row is marked sent (e.g. mark a desk reply emailed),
+ * or `skip` (nothing to send any more: the row is closed as `failed` with that code, without an error log).
  */
 function sendOutboxRow_(t, row) {
   const rec = t.readRow(row);
@@ -979,7 +1261,7 @@ function sendOutboxRow_(t, row) {
       failOutboxRow_(t, row, rec, 'EMAIL_SIG');
       return false;
     }
-    msg = renderRequesterMail_(kind, ticket);
+    msg = renderRequesterMail_(kind, ticket, rec);
     if (!msg) return false;
     if (msg.error) {
       failOutboxRow_(t, row, rec, msg.error);
@@ -991,6 +1273,11 @@ function sendOutboxRow_(t, row) {
     if (MailApp.getRemainingDailyQuota() < 1) return false;
     msg = renderOwnerMail_(kind, rec);
     if (!msg) return false;
+    if (msg.skip) {
+      t.setByKey('id', id, row, { status: 'failed', last_error: msg.skip });
+      logEvent_({ level: 'info', action: 'mail', code: 'MAIL_SKIPPED', detail: kind + ' ' + msg.skip });
+      return false;
+    }
     owner = true;
     to = ownerEmail;
   } else {
@@ -1018,6 +1305,13 @@ function sendOutboxRow_(t, row) {
     return false;
   }
   t.setByKey('id', id, row, { status: 'sent', sent_at: new Date(), to: to });
+  if (typeof msg.after === 'function') {
+    try {
+      msg.after();
+    } catch (err) {
+      logEvent_({ level: 'error', action: 'mail', ticket: rec.ticket, code: 'MAIL_AFTER', detail: kind });
+    }
+  }
   return true;
 }
 
@@ -1080,31 +1374,119 @@ function emailSigParts_(n, email) {
 }
 
 /**
- * Requester templates. Returns {subject, body}, {error: code} when no link can be made, or null when the kind's
- * template isn't built yet (B7). Filled only with the number and the link: no title, name, notes or file names.
+ * Requester templates (§9). Returns {subject, body, after?}, {error: code} when the row can never be sent (no link,
+ * desk reply gone or no longer signed), or null to leave it pending. Filled only with the number, the link and
+ * Brian's signed text (§11.2): no title, name, notes or file names.
  */
-function renderRequesterMail_(kind, ticket) {
+function renderRequesterMail_(kind, ticket, rec) {
   const n = Number(ticket.ticket);
   const link = ticketLinkFor_(ticket);
   if (!link) return { error: 'NO_LINK' };
+  const page = ['Your ticket page:', link];
   let lines;
+  let after = null;
   if (kind === 'created') {
-    lines = ['Your print request is ticket #' + n + '.', '', 'Your ticket page:', link, '', "We'll email you when it's printing and when it's ready."];
+    lines = ['Your print request is ticket #' + n + '.', ''].concat(page, ['', "We'll email you when it's printing and when it's ready."]);
+  } else if (kind === 'printing') {
+    lines = ['Ticket #' + n + ' is printing now.', ''].concat(page);
+  } else if (kind === 'ready') {
+    const note = signedReadyNote_(ticket);
+    lines = ['Ticket #' + n + ' is ready.', ''].concat(note ? [note, ''] : [], page);
+  } else if (kind === 'reply') {
+    const msg = findMessage_(n, rec ? String(rec.ref) : '');
+    if (!msg) return { error: 'NO_MESSAGE' };
+    // Re-checked at send time: a Lead edit between queueing and sending breaks the signature (§11.2).
+    if (!deskMessageSendable_(msg)) return { error: 'HELD' };
+    lines = ['New message on ticket #' + n + ':', '', cleanText_(msg.body), ''].concat(page);
+    after = function () {
+      markDeskReplyEmailed_(msg);
+    };
+  } else if (kind === 'new_link') {
+    lines = ['Here is a new link to ticket #' + n + '. Your old link no longer works.', ''].concat(page);
   } else {
     return null;
   }
-  return { subject: 'Print desk #' + n, body: lines.concat(['', MAIL_FOOTER[0], MAIL_FOOTER[1]]).join('\n') };
+  const out = { subject: 'Print desk #' + n, body: lines.concat(['', MAIL_FOOTER[0], MAIL_FOOTER[1]]).join('\n') };
+  if (after) out.after = after;
+  return out;
 }
 
-/** Owner templates (lockout now; owner_digest with tick, B7). Never contain the PIN or link keys. */
+/** Brian's signed ready_note (§11.2): '' when blank, unsigned, edited since signing or over 500 characters. */
+function signedReadyNote_(ticket) {
+  const note = String(ticket.ready_note);
+  if (!note || note.length > LIMITS.readyNoteMax) return '';
+  if (!sigMatches_(ownerSigParts_(ticket), ticket.sys_owner_sig)) return '';
+  return cleanText_(note);
+}
+
+/** A `desk` row may be shown or emailed: non-blank, ≤ 2,000 chars, and signed by onOwnerEdit as it stands now. */
+function deskMessageSendable_(m) {
+  const body = String(m.body);
+  if (normalizeStatus_(m.author) !== 'desk' || !body.trim() || body.length > LIMITS.deskBodyMax) return false;
+  return sigMatches_(deskSigParts_(m), m.sys_approved_sig);
+}
+
+/** The `messages` record of ticket n with this sys_msg_id, or null. */
+function findMessage_(n, msgId) {
+  if (!msgId) return null;
+  const t = openTable_('messages');
+  if (!t) return null;
+  const rows = t.findRows('sys_msg_id', msgId);
+  for (let i = 0; i < rows.length; i += 1) {
+    const m = t.readRow(rows[i]);
+    if (Number(m.ticket) === n && String(m.ticket).trim() !== '') return m;
+  }
+  return null;
+}
+
+/** After a desk reply email: sys_emailed_at on the message, last_activity_at on the ticket (both re-found by key). */
+function markDeskReplyEmailed_(msg) {
+  const now = new Date();
+  requireTable_('messages').setByKey(['ticket', 'sys_msg_id'], [msg.ticket, String(msg.sys_msg_id)], msg._row, { sys_emailed_at: now });
+  requireTable_('tickets').setByKey('ticket', Number(msg.ticket), 0, { last_activity_at: now });
+}
+
+/**
+ * Owner templates (§9): lockout, the hourly digest (digest.gs) and the `daily` alerts. Never contain the PIN or link
+ * keys. Returns {subject, body, after?}, {skip: code} when there is nothing to send any more, or null to wait.
+ */
 function renderOwnerMail_(kind, rec) {
-  if (kind !== 'lockout') return null;
+  const tz = Session.getScriptTimeZone();
   const at = isDate_(rec.created_at) ? rec.created_at : new Date();
-  const when = Utilities.formatDate(at, Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
+  const when = Utilities.formatDate(at, tz, 'yyyy-MM-dd HH:mm');
+  if (kind === 'owner_digest') return renderDigest_();
+  if (kind === 'sharing') {
+    return {
+      subject: 'Print desk: the files folder is shared',
+      body: [
+        'On ' + when + ' (' + tz + ') the nightly check found that the "' + DRIVE_ROOT_NAME + '" folder in your Google',
+        "Drive is shared with someone besides you. It holds requesters' files and should stay private.",
+        '',
+        'To fix it: open Google Drive, right-click "' + DRIVE_ROOT_NAME + '" > Share, remove everyone but you,',
+        'and set General access to Restricted.',
+        '',
+        'The check runs every night and emails you again while the folder stays shared.',
+      ].join('\n'),
+    };
+  }
+  if (kind === 'storage_low') {
+    return {
+      subject: 'Print desk: Google storage is low, file uploads paused',
+      body: [
+        'On ' + when + ' (' + tz + ') your Google account had less than 2 GB of storage free.',
+        'The print desk stopped taking file uploads so it cannot fill the rest (your Gmail shares this space).',
+        'Requests without files, and links to models, still work.',
+        '',
+        'Uploads turn back on by themselves the night after you have 2.5 GB or more free.',
+        'To free space: empty the Google Drive trash, or delete files you no longer need.',
+      ].join('\n'),
+    };
+  }
+  if (kind !== 'lockout') return null;
   return {
     subject: 'Print desk: the PIN gate is locked',
     body: [
-      'The print desk locked at ' + when + ' (' + Session.getScriptTimeZone() + ') after 5 wrong PINs in 15 minutes.',
+      'The print desk locked at ' + when + ' (' + tz + ') after 5 wrong PINs in 15 minutes.',
       'It unlocks by itself after 1 hour. People who already got past the PIN can still finish their request.',
       '',
       'To unlock now: in the Print Desk inbox Sheet, choose Print desk > Unlock the gate',
@@ -1407,6 +1789,7 @@ function makeTable_(name, sheet, cols) {
 
   function sameKey(cell, key) {
     if (typeof key === 'number') return cell !== '' && cell !== null && Number(cell) === key;
+    if (isDate_(key)) return isDate_(cell) && cell.getTime() === key.getTime();
     return String(cell) === String(key);
   }
 
@@ -1415,18 +1798,44 @@ function makeTable_(name, sheet, cols) {
    * Row numbers go stale whenever someone sorts, inserts or deletes rows in the Sheet (the owner, the Lead) while
    * an execution is between its read and its write, so a row number is only a hint: it is used if its key still
    * matches, else the column is searched again. 0 if the record is gone.
+   * Composite keys (rows without an id of their own, e.g. a `messages` row before tick gives it a sys_msg_id):
+   * `keyHeader` and `keyValue` are equal-length arrays and every cell must match; '' then matches a blank cell.
    */
   function locate(keyHeader, keyValue, rowHint) {
-    if (keyValue === '' || keyValue === null || keyValue === undefined) return 0;
+    const composite = Array.isArray(keyHeader);
+    const headers = composite ? keyHeader : [keyHeader];
+    const keys = composite ? keyValue : [keyValue];
+    if (!Array.isArray(keys) || keys.length !== headers.length || !headers.length) return 0;
+    const blank = function (v) {
+      return v === '' || v === null || v === undefined;
+    };
+    if (!composite && blank(keyValue)) return 0;
+    if (keys.some(function (v) {
+      return v === null || v === undefined;
+    }) || keys.every(blank)) return 0;
     const last = sheet.getLastRow();
-    const col = colOf(keyHeader);
-    if (rowHint >= 2 && rowHint <= last && sameKey(unescapeCell_(sheet.getRange(rowHint, col).getValue()), keyValue)) {
-      return rowHint;
+    const keyCols = headers.map(colOf);
+    const matches = function (cells) {
+      for (let k = 0; k < keys.length; k += 1) {
+        if (!sameKey(unescapeCell_(cells[k]), keys[k])) return false;
+      }
+      return true;
+    };
+    if (rowHint >= 2 && rowHint <= last) {
+      const cells = keyCols.map(function (c) {
+        return sheet.getRange(rowHint, c).getValue();
+      });
+      if (matches(cells)) return rowHint;
     }
     if (last < 2) return 0;
-    const values = sheet.getRange(2, col, last - 1, 1).getValues();
-    for (let i = 0; i < values.length; i += 1) {
-      if (sameKey(unescapeCell_(values[i][0]), keyValue)) return i + 2;
+    const columns = keyCols.map(function (c) {
+      return sheet.getRange(2, c, last - 1, 1).getValues();
+    });
+    for (let i = 0; i < last - 1; i += 1) {
+      const cells = columns.map(function (col) {
+        return col[i][0];
+      });
+      if (matches(cells)) return i + 2;
     }
     return 0;
   }
@@ -1452,7 +1861,7 @@ function makeTable_(name, sheet, cols) {
         logEvent_({
           level: 'warn',
           action: 'sheet',
-          ticket: name === 'tickets' ? keyValue : '',
+          ticket: name === 'tickets' && !Array.isArray(keyHeader) ? keyValue : '',
           code: 'ROW_MOVED',
           detail: name + ': record gone, not written: ' + Object.keys(values).join(','),
         });
@@ -2199,18 +2608,361 @@ function cellDate_(value) {
 
 // ---- src/triggers.gs ----
 /**
- * Trigger entry points. setup() installs them; their bodies land in later tasks.
- * - tick: every 5 minutes (§11 steps 1-6): task B7.
- * - daily: 03:00 America/Chicago (§11, §11.1): task B8.
- * - onOwnerEdit: installable on-edit trigger signing Brian's UI edits (§11.2): task B7. Until then nothing is
- *   signed, so desk text stays held (fail safe).
+ * Trigger entry points (§11, §11.2). setup() installs them.
+ * - tick: every 5 minutes. Steps 1-6 of §11: status diff, new links, desk replies, file-move retries, owner digest,
+ *   outbox. Stops starting new work after 4 minutes; one run at a time (TICK_RUNNING_AT claim).
+ * - daily: 03:00 America/Chicago (daily.gs).
+ * - onOwnerEdit: installable on-edit trigger. Signs the owner text Brian types in the Sheets UI (§11.2). The
+ *   Lead's connector writes through the Sheets API, which never fires triggers (F11), so its text stays unsigned.
+ * Every write after a read goes through setByKey (§14 row identity).
  */
 
-function tick() {}
+const TICK_STEPS_ = [
+  ['status', tickStatuses_],
+  ['links', tickNewLinks_],
+  ['messages', tickMessages_],
+  ['attach', tickAttachRetries_],
+  ['digest', tickDigest_],
+  ['outbox', tickOutbox_],
+];
 
-function daily() {}
+function tick() {
+  const claim = claimJob_(PROP.TICK_RUNNING_AT);
+  if (!claim) {
+    logEvent_({ level: 'info', action: 'tick', code: 'TICK_SKIPPED', detail: 'another run is active' });
+    return;
+  }
+  const deadline = Date.now() + LIMITS.jobBudgetMs;
+  try {
+    runSteps_('tick', TICK_STEPS_, deadline);
+  } finally {
+    releaseJob_(PROP.TICK_RUNNING_AT, claim);
+  }
+}
 
-function onOwnerEdit(e) {}
+/** Runs each [name, fn(deadline)] until the deadline; one step's failure is logged and the next step still runs. */
+function runSteps_(job, steps, deadline) {
+  for (let i = 0; i < steps.length; i += 1) {
+    if (Date.now() >= deadline) {
+      logEvent_({ level: 'warn', action: job, code: 'JOB_BUDGET', detail: 'stopped before ' + steps[i][0] });
+      return false;
+    }
+    try {
+      steps[i][1](deadline);
+    } catch (err) {
+      logEvent_({
+        level: 'error',
+        action: job,
+        code: job === 'tick' ? 'TICK_ERROR' : 'DAILY_ERROR',
+        detail: steps[i][0] + (err && err.httpStatus ? ' HTTP ' + err.httpStatus : ''),
+      });
+    }
+  }
+  if (Date.now() >= deadline) {
+    logEvent_({ level: 'warn', action: job, code: 'JOB_BUDGET', detail: 'stopped during ' + steps[steps.length - 1][0] });
+    return false;
+  }
+  return true;
+}
+
+/**
+ * One tick at a time (sendNow can overlap the timed run): a claim in Script Properties, taken under the script lock.
+ * A claim older than jobClaimStaleMs belongs to a run that died. Returns the claim token, or null.
+ */
+function claimJob_(prop) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(LIMITS.lockWaitMs)) return null;
+  try {
+    const p = scriptProps_();
+    const held = String(p.getProperty(prop) || '');
+    const at = Number(held.split(':')[0]);
+    if (held && Number.isFinite(at) && Date.now() - at < LIMITS.jobClaimStaleMs) return null;
+    const token = Date.now() + ':' + randomHex_(8);
+    p.setProperty(prop, token);
+    return token;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function releaseJob_(prop, token) {
+  try {
+    withScriptLock_(function () {
+      if (getProp_(prop) === token) scriptProps_().deleteProperty(prop);
+    });
+  } catch (err) {
+    // Lock busy: the claim goes stale on its own.
+  }
+}
+
+function timeUp_(deadline) {
+  return Date.now() >= deadline;
+}
+
+/** Logs a warning once per (key, value) while the cache remembers it (≤ 6 h), so a bad cell doesn't flood the log. */
+function warnOnce_(cacheKey, value, entry) {
+  const cache = CacheService.getScriptCache();
+  const v = sha256Hex_(String(value)).slice(0, 16);
+  if (cache.get(cacheKey) === v) return;
+  cache.put(cacheKey, v, 21600);
+  logEvent_(entry);
+}
+
+// ---------------------------------------------------------------------------------------------- step 1: status diff
+
+/**
+ * §11 step 1. A status change (from Brian or the Lead) stamps the change time; printing and ready each queue their
+ * fixed-template email at most once per ticket (sys_status_emails); done/cancelled set sys_closed_at and any other
+ * status clears it (reopen). The Sheet is written before the email is queued, so a crash can lose an email but
+ * never send one twice.
+ */
+function tickStatuses_(deadline) {
+  const t = openTable_('tickets');
+  if (!t) return;
+  t.readRecords().forEach(function (rec) {
+    if (timeUp_(deadline)) return;
+    const n = Number(rec.ticket);
+    if (!Number.isInteger(n) || n < 1 || String(rec.ticket).trim() === '') return;
+    const s = normalizeStatus_(rec.status);
+    if (STATUSES.indexOf(s) < 0) {
+      warnOnce_('badstatus:' + n, s, { level: 'warn', action: 'tick', ticket: n, code: 'BAD_STATUS' });
+      return;
+    }
+    if (s === normalizeStatus_(rec.sys_status_notified)) return;
+    const now = new Date();
+    const values = { sys_status_notified: s, sys_status_changed_at: now, last_activity_at: now };
+    const emailed = String(rec.sys_status_emails)
+      .split(',')
+      .map(function (x) {
+        return x.trim().toLowerCase();
+      })
+      .filter(Boolean);
+    let mail = null;
+    if ((s === 'printing' || s === 'ready') && emailed.indexOf(s) < 0) {
+      mail = s;
+      values.sys_status_emails = emailed.concat([s]).join(',');
+    }
+    const closed = s === 'done' || s === 'cancelled';
+    if (closed && !cellDate_(rec.sys_closed_at)) values.sys_closed_at = now;
+    if (!closed && String(rec.sys_closed_at) !== '') values.sys_closed_at = '';
+    const row = t.setByKey('ticket', n, rec._row, values);
+    if (row && mail) queueMail_(mail, n, '');
+  });
+}
+
+// ---------------------------------------------------------------------------------------------- step 2: new links
+
+/** §11 step 2: `send_new_link` ticked → new nonce (old link dead), untick, email the new link (recipient check, §9). */
+function tickNewLinks_(deadline) {
+  const t = openTable_('tickets');
+  if (!t) return;
+  t.readRecords().forEach(function (rec) {
+    if (timeUp_(deadline)) return;
+    const box = rec.send_new_link;
+    if (!(box === true || String(box).trim().toUpperCase() === 'TRUE')) return;
+    const n = Number(rec.ticket);
+    if (!Number.isInteger(n) || n < 1) return;
+    const row = t.setByKey('ticket', n, rec._row, { sys_link_nonce: randomHex_(32), send_new_link: false });
+    if (!row) return;
+    queueMail_('new_link', n, '');
+    logEvent_({ level: 'info', action: 'tick', ticket: n, code: 'NEW_LINK' });
+  });
+}
+
+// ---------------------------------------------------------------------------------------------- step 3: messages
+
+/**
+ * §11 step 3. First pick-up of desk/draft/note rows (blank sys_msg_id): fill created_at and a sys_msg_id. Then every
+ * signed, in-cap desk row not yet emailed gets one `reply` outbox row; unsigned or over-cap rows are held and
+ * reported by the digest. A held row is sent on the first tick after Brian signs it.
+ */
+function tickMessages_(deadline) {
+  const t = openTable_('messages');
+  const tickets = openTable_('tickets', ['ticket']);
+  const outbox = openTable_('outbox');
+  if (!t || !tickets || !outbox) return;
+  const known = {};
+  tickets.readColumn('ticket').forEach(function (v) {
+    if (v !== '') known[Number(v)] = true;
+  });
+  // Reply rows already queued, by message id. A row that failed only because the text was held may be re-queued.
+  const queued = {};
+  outbox.readRecords().forEach(function (o) {
+    if (String(o.kind) !== 'reply') return;
+    const ref = String(o.ref);
+    const retryable = String(o.status) === 'failed' && String(o.last_error) === 'HELD';
+    if (!retryable) queued[ref] = true;
+  });
+
+  t.readRecords().forEach(function (m) {
+    if (timeUp_(deadline)) return;
+    const author = normalizeStatus_(m.author);
+    if (author !== 'desk' && author !== 'draft' && author !== 'note') return;
+    let id = String(m.sys_msg_id);
+    if (!id) {
+      id = randomHex_(32);
+      const now = new Date();
+      const row = t.setByKey(['ticket', 'author', 'body', 'sys_msg_id'], [m.ticket, m.author, m.body, ''], m._row, {
+        created_at: now,
+        sys_msg_id: id,
+      });
+      if (!row) return;
+      m._row = row;
+      m.sys_msg_id = id;
+      m.created_at = now;
+    }
+    if (author !== 'desk') return;
+    const n = Number(m.ticket);
+    if (!known[n] || String(m.ticket).trim() === '') {
+      warnOnce_('msgticket:' + id, String(m.ticket), { level: 'warn', action: 'tick', code: 'UNKNOWN_TICKET', detail: 'messages row' });
+      return;
+    }
+    if (String(m.sys_emailed_at) !== '' || queued[id]) return;
+    if (!deskMessageSendable_(m)) return;
+    queueMail_('reply', n, id);
+    queued[id] = true;
+  });
+}
+
+// ---------------------------------------------------------------------------------------------- step 4: file moves
+
+/**
+ * §11 step 4 (§8.1 step 3): uploads claimed by a ticket but still in `_staging` (status `complete`). If the ticket's
+ * folder was never made (Drive failed at submit), it is made now. A ticket whose move fails waits an hour.
+ */
+function tickAttachRetries_(deadline) {
+  const u = openTable_('uploads');
+  if (!u) return;
+  const pending = [];
+  u.readRecords().forEach(function (rec) {
+    if (String(rec.status) !== 'complete' || String(rec.ticket) === '') return;
+    const n = Number(rec.ticket);
+    if (Number.isInteger(n) && pending.indexOf(n) < 0) pending.push(n);
+  });
+  if (!pending.length) return;
+  const cache = CacheService.getScriptCache();
+  const t = requireTable_('tickets');
+  pending.forEach(function (n) {
+    if (timeUp_(deadline)) return;
+    if (cache.get('attach:' + n) !== null) return;
+    const ticket = loadTicket_(n);
+    if (!ticket || String(ticket.sys_files_purged_at) !== '') return;
+    let folderId = String(ticket.sys_folder_id);
+    let ok = false;
+    try {
+      if (!folderId) {
+        const rootId = getProp_(PROP.ROOT_FOLDER_ID);
+        if (!rootId) throw new Error('ROOT_FOLDER_ID missing: run setup');
+        const folder = driveCreateFolder_(ticketFolderName_(n, ticket.title), rootId);
+        folderId = folder.id;
+        t.setByKey('ticket', n, ticket._row, { sys_folder_id: folder.id, folder_url: folder.webViewLink || '' });
+        logEvent_({ level: 'info', action: 'attach', ticket: n, code: 'FOLDER_CREATED' });
+      }
+      ok = attachUploads_(n, folderId);
+    } catch (err) {
+      logEvent_({ level: 'error', action: 'attach', ticket: n, code: 'FOLDER_FAILED', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
+    }
+    if (!ok) cache.put('attach:' + n, '1', LIMITS.attachRetryBackoffS);
+  });
+}
+
+// ---------------------------------------------------------------------------------------------- steps 5-6
+
+function tickDigest_() {
+  maybeQueueDigest_();
+}
+
+/** §11 step 6: every pending (or stale `sending`) outbox row, oldest first, within the budgets of §9. */
+function tickOutbox_(deadline) {
+  const t = openTable_('outbox');
+  if (!t) return;
+  t.readRecords().forEach(function (rec) {
+    if (timeUp_(deadline)) return;
+    if (!outboxClaimable_(rec)) return;
+    try {
+      sendOutboxRow_(t, rec._row);
+    } catch (err) {
+      logEvent_({ level: 'error', action: 'mail', ticket: rec.ticket, code: 'MAIL_ERROR', detail: String(rec.kind) });
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------------------------- onOwnerEdit
+
+/**
+ * Installable on-edit trigger (§11.2, S1 finding 1). Signs only when all of these hold:
+ * - the edit came from the Sheets UI: installable triggers never fire for Sheets API writes such as the Lead's
+ *   connector (F11), even though the connector acts as Brian's account;
+ * - the editing user is OWNER_EMAIL (another editor's UI edit signs nothing);
+ * - the edit covers exactly one data row (a sort, fill or paste over many rows signs nothing, so a bulk action can't
+ *   approve rows Brian never read; he edits one row at a time to approve).
+ * On `messages`: a row whose author is `desk` with a non-blank body gets sys_approved_sig = sig(["desk", ticket,
+ * body]). On `tickets`, only when the edit covers ready_note or filament_cost: sys_owner_sig = sig(["owner", n,
+ * ready_note, filament_cost]). It never sends anything and never writes any other sys_* cell.
+ */
+function onOwnerEdit(e) {
+  try {
+    if (!e || !e.range || typeof e.range.getSheet !== 'function') return;
+    const name = e.range.getSheet().getName();
+    if (name !== 'messages' && name !== 'tickets') return;
+    if (!editByOwner_(e)) {
+      logEvent_({ level: 'info', action: 'sign', code: 'SIGN_SKIPPED', detail: 'not the owner' });
+      return;
+    }
+    const row = e.range.getRow();
+    if (e.range.getNumRows() !== 1) {
+      logEvent_({ level: 'info', action: 'sign', code: 'SIGN_SKIPPED', detail: 'more than one row' });
+      return;
+    }
+    if (row < 2) return;
+    if (name === 'messages') signDeskRow_(row);
+    else signOwnerText_(row, e.range.getColumn(), e.range.getNumColumns());
+  } catch (err) {
+    logEvent_({ level: 'error', action: 'sign', code: 'SIGN_ERROR' });
+  }
+}
+
+/** True only for an edit event whose user is OWNER_EMAIL (case-insensitive). A missing user is not the owner. */
+function editByOwner_(e) {
+  const owner = String(getProp_(PROP.OWNER_EMAIL) || '').trim().toLowerCase();
+  if (!owner) return false;
+  let email = '';
+  try {
+    const u = e.user;
+    email = u && typeof u.getEmail === 'function' ? String(u.getEmail() || '') : '';
+  } catch (err) {
+    email = '';
+  }
+  return email.trim().toLowerCase() === owner;
+}
+
+function signDeskRow_(row) {
+  const t = openTable_('messages', ['ticket', 'author', 'body', 'sys_approved_sig']);
+  if (!t) return;
+  const m = t.readRow(row);
+  if (normalizeStatus_(m.author) !== 'desk' || String(m.body) === '' || String(m.ticket).trim() === '') return;
+  const n = Number(m.ticket);
+  if (!Number.isInteger(n) || n < 1) return;
+  const signature = sig_(deskSigParts_(m));
+  if (String(m.sys_approved_sig) === signature) return;
+  // Keyed on what was signed: if the row moved or changed since it was read, nothing is written.
+  t.setByKey(['ticket', 'author', 'body'], [m.ticket, m.author, m.body], row, { sys_approved_sig: signature });
+}
+
+function signOwnerText_(row, col, numCols) {
+  const t = openTable_('tickets', ['ticket', 'ready_note', 'filament_cost', 'sys_owner_sig']);
+  if (!t) return;
+  const covers = function (c) {
+    return c >= col && c < col + numCols;
+  };
+  if (!covers(t.cols.ready_note) && !covers(t.cols.filament_cost)) return;
+  const rec = t.readRow(row);
+  const n = Number(rec.ticket);
+  if (!Number.isInteger(n) || n < 1 || String(rec.ticket).trim() === '') return;
+  const signature = sig_(ownerSigParts_(rec));
+  if (String(rec.sys_owner_sig) === signature) return;
+  t.setByKey(['ticket', 'ready_note', 'filament_cost'], [n, rec.ready_note, rec.filament_cost], row, { sys_owner_sig: signature });
+}
 
 // ---- src/uploads.gs ----
 /**
