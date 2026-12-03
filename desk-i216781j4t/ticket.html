@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://script.google.com https://script.googleusercontent.com; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0F1F3D">
+<title>Your ticket · Print desk</title>
+<link rel="icon" href="../favicon.ico" sizes="any">
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="desk.css">
+<script type="module" src="js/config.js"></script>
+<script src="js/theme.js"></script>
+<script type="module" src="js/ticket.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the ticket</a>
+<header class="top">
+  <div class="wrap">
+    <p class="brand"><span class="wm">gnosh<b>codes</b></span> <span class="desk-name">print desk</span></p>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <h1 id="ticket-h">Your print ticket</h1>
+  <p class="note">Keep this link private: anyone with it can see your ticket.</p>
+
+  <div id="state" class="card state" aria-busy="true">
+    <p id="state-text">Loading your ticket…</p>
+    <noscript><p>This page needs JavaScript to show your ticket.</p></noscript>
+    <button id="retry" class="btn" type="button" hidden>Try again</button>
+  </div>
+
+  <div id="ticket-view" hidden></div>
+
+  <section id="reply" class="card" aria-labelledby="reply-h" hidden>
+    <h2 id="reply-h">Reply to the desk</h2>
+    <p id="reply-closed" class="note" tabindex="-1" hidden>This ticket is closed for replies.</p>
+    <form id="reply-form" novalidate>
+      <div class="field">
+        <label for="f-reply">Your message</label>
+        <textarea id="f-reply" name="body" rows="4" maxlength="2000" aria-describedby="reply-count e-reply"></textarea>
+        <p id="reply-count" class="hint"></p>
+        <p id="e-reply" class="field-error" role="alert" hidden></p>
+      </div>
+      <div class="hp" aria-hidden="true">
+        <label for="reply-hp">Leave this empty</label>
+        <input id="reply-hp" name="website" type="text" tabindex="-1" autocomplete="off">
+      </div>
+      <button id="send-reply" class="btn" type="submit">Send reply</button>
+    </form>
+  </section>
+
+  <p><button id="refresh" class="btn btn-quiet" type="button" hidden>Check for updates</button></p>
+  <p id="status" class="status" role="status" aria-live="polite"></p>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <p>gnoshcodes doesn't charge for 3D prints.</p>
+  </div>
+</footer>
+</body>
+</html>
