@@ -103,13 +103,8 @@ Private page
 ## Assumptions (made by the architect; reversible unless noted)
 1. Backend is a Google Apps Script web app bound to the "Print Desk inbox" Sheet (ADR 0001). Default direction,
    pending Brian's confirmation.
-<<<<<<< HEAD
-2. **Decided (Brian, 2026-12-03): ticket numbers start at #1101** (was #1009). This Sheet is the only ticket
-   counter; the earlier desk issues no more numbers.
-=======
 2. Ticket numbers start at #1101, clear of the Lead's artifact desk (which still issues #1009 and up). **Decided
    (2026-12-03): this Sheet is the only ticket counter from #1101 on.**
->>>>>>> pd-backend-fixes
 3. **Decided:** closed tickets' files go to Drive trash 60 days after close (auto-deleted 30 days later); unattached
    staging uploads are deleted permanently after 24 hours. Ticket rows (name, email, thread) are kept 1 year after
    close, then blanked (dated task B10).
