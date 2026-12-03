@@ -218,6 +218,53 @@ export function seedUpload(h, { sid, role = 'model', status = 'complete', ticket
   return uploadId;
 }
 
+export const CHUNK = 4194304;
+
+/** An ASCII STL of exactly `size` bytes (passes the §8.3 rule: "solid", printable first 512 bytes). */
+export function asciiStl(size) {
+  const text = 'solid clip\n' + 'facet normal 0 0 1\n outer loop\n  vertex 0 0 0\n endloop\nendfacet\n'.repeat(Math.ceil(size / 60) + 1);
+  return Buffer.from(text.slice(0, size), 'latin1');
+}
+
+/** A JPEG-looking byte string of `size` bytes (SOI + APP0 JFIF, then zeros). */
+export function jpegBytes(size) {
+  const b = Buffer.alloc(size);
+  Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]).copy(b);
+  if (size >= 2) b[size - 2] = 0xff;
+  if (size >= 1) b[size - 1] = 0xd9;
+  return b;
+}
+
+/** upload.start through the real code path; throws unless it succeeds. */
+export function startUpload(h, session, { role = 'model', name = 'clip.stl', size }) {
+  const res = h.call({ v: 1, action: 'upload.start', session, role, name, size });
+  if (!res.ok) throw new Error(`fixture: upload.start failed: ${JSON.stringify(res)}`);
+  return res.data.uploadId;
+}
+
+export function sendChunk(h, session, uploadId, offset, bytes) {
+  return h.call({ v: 1, action: 'upload.chunk', session, uploadId, offset, data: Buffer.from(bytes).toString('base64') });
+}
+
+/** A whole upload (start + every chunk) through the real code path; returns the upload id. */
+export function uploadFile(h, session, { role = 'model', name = 'clip.stl', bytes }) {
+  const uploadId = startUpload(h, session, { role, name, size: bytes.length });
+  for (let offset = 0; offset < bytes.length; offset += CHUNK) {
+    const res = sendChunk(h, session, uploadId, offset, bytes.subarray(offset, offset + CHUNK));
+    if (!res.ok) throw new Error(`fixture: upload.chunk failed: ${JSON.stringify(res)}`);
+  }
+  return uploadId;
+}
+
+/** Opens a 5,000,000-byte ASCII STL upload and puts its two chunks in vars (chunk0 is 4 MiB). */
+function openModelUpload(h, vars, { name = 'clip.stl', size = 5000000, bytes } = {}) {
+  const data = bytes ?? asciiStl(size);
+  vars.uploadId = startUpload(h, vars.session, { role: 'model', name, size: data.length });
+  vars.chunk0 = data.subarray(0, CHUNK).toString('base64');
+  vars.chunk1 = data.subarray(CHUNK).toString('base64');
+  return data;
+}
+
 export function setDayCounters(h, values) {
   const day = h.run('todayLocal_()');
   h.props.api.setProperty('DAY_COUNTERS', JSON.stringify({ day, tickets: 0, uploadBytes: 0, replies: 0, ownerMails: 0, ...values }));
@@ -305,12 +352,39 @@ export const GIVENS = {
     if (!res.ok) throw new Error(`fixture: submit failed: ${JSON.stringify(res)}`);
     vars.ticket = res.data.ticket;
   },
+  // B4: uploads, all through the real upload.start / upload.chunk path.
   'upload-complete:model': (h, vars) => {
-    vars.uploadId = seedUpload(h, { sid: vars.sid, role: 'model', status: 'complete' });
+    vars.uploadId = uploadFile(h, vars.session, { role: 'model', name: 'clip.stl', bytes: asciiStl(1000) });
+  },
+  'upload-open:model': (h, vars) => {
+    openModelUpload(h, vars);
   },
   'upload-mid:model': (h, vars) => {
-    vars.uploadId = seedUpload(h, { sid: vars.sid, role: 'model', status: 'open', size: 10485760, received: 4194304 });
+    openModelUpload(h, vars);
+    const res = h.call({ v: 1, action: 'upload.chunk', session: vars.session, uploadId: vars.uploadId, offset: 0, data: vars.chunk0 });
+    if (!res.ok) throw new Error(`fixture: chunk 0 failed: ${JSON.stringify(res)}`);
   },
+  'upload-open:jpeg-as-stl': (h, vars) => {
+    openModelUpload(h, vars, { name: 'photo.stl', bytes: jpegBytes(5000000) });
+  },
+  'upload-open:small-stl': (h, vars) => {
+    vars.uploadId = startUpload(h, vars.session, { role: 'model', name: 'small.stl', size: 1000 });
+    vars.chunkTooBig = asciiStl(2000).toString('base64');
+  },
+  'drive-fails-start': (h) => {
+    h.drive.failNext({ method: 'POST', urlIncludes: 'uploadType=resumable', status: 500 });
+  },
+  'drive-fails-next-chunk': (h) => {
+    h.drive.failNext({ method: 'PUT', status: 503 });
+  },
+  'chunk-in-flight': (h, vars) => {
+    h.cache.cache.put(`inflight:${vars.uploadId}`, '1', 120);
+  },
+  'session-upload-cap': (h, vars) => {
+    GIVENS.session(h, vars);
+    for (let i = 0; i < 8; i += 1) startUpload(h, vars.session, { role: 'photo', name: `p${i}.jpg`, size: 1000 });
+  },
+  'day-uploads-full': (h) => setDayCounters(h, { uploadBytes: 100 * 1048576 }),
   'mail-quota-low': (h) => {
     h.mail.state.quota = 5;
   },

@@ -224,11 +224,16 @@ test('a model upload satisfies "new print"; uploads are claimed, the folder is m
   const photo = seedUpload(h, { sid, role: 'photo', name: 'photo.jpg', size: 400000 });
   const res = submit(h, session, { modelLink: '', title: 'Rack: clip / "v2"?' }, [model, photo]);
   assert.equal(res.ok, true);
+  const row = h.rows('tickets')[0];
   for (const u of h.rows('uploads')) {
     assert.equal(u.ticket, 1009);
-    assert.equal(u.status, 'complete', 'attach (move + rename) is B4; tick retries rows in this state');
+    assert.equal(u.status, 'attached', 'moved into the ticket folder and renamed (B4)');
+    assert.deepEqual(h.drive.view(u.drive_file_id).parents, [row.sys_folder_id]);
   }
-  const row = h.rows('tickets')[0];
+  assert.deepEqual(
+    h.rows('uploads').map((u) => h.drive.view(u.drive_file_id).name),
+    ['model - clip.stl', 'photo 1.jpg'],
+  );
   assert.equal(row.files, 'model: clip.stl (1.2 MB); photos: 1');
   const folder = h.drive.view(row.sys_folder_id);
   assert.equal(folder.name, '#1009 Rack clip v2');

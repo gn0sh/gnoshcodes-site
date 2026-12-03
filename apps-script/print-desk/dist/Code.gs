@@ -284,12 +284,20 @@ function driveQuery_(params) {
   return parts.length ? '?' + parts.join('&') : '';
 }
 
-/** One authorized call to the Drive files API. Returns {code, body (parsed JSON or null), headers}. */
-function driveRequest_(method, url, json) {
+/**
+ * One authorized call to the Drive API. Returns {code, body (parsed JSON or null), headers}.
+ * `extraHeaders` are added to the Authorization header (e.g. X-Upload-Content-Length).
+ */
+function driveRequest_(method, url, json, extraHeaders) {
+  const headers = { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() };
+  Object.keys(extraHeaders || {}).forEach(function (k) {
+    headers[k] = extraHeaders[k];
+  });
   const params = {
     method: method,
     muteHttpExceptions: true,
-    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    followRedirects: false,
+    headers: headers,
   };
   if (json !== undefined) {
     params.contentType = 'application/json; charset=UTF-8';
@@ -338,6 +346,259 @@ function driveFolderUsable_(id, parentId) {
   const f = driveGetFile_(id, 'id,mimeType,trashed,parents');
   if (!f || f.trashed || f.mimeType !== DRIVE_FOLDER_MIME) return false;
   return !parentId || (f.parents || []).indexOf(parentId) >= 0;
+}
+
+/** A response header by name, case-insensitively ('' if absent). UrlFetchApp's header casing isn't fixed. */
+function headerValue_(headers, name) {
+  const want = name.toLowerCase();
+  const keys = Object.keys(headers || {});
+  for (let i = 0; i < keys.length; i += 1) {
+    if (keys[i].toLowerCase() === want) {
+      const v = headers[keys[i]];
+      return Array.isArray(v) ? String(v[0]) : String(v);
+    }
+  }
+  return '';
+}
+
+/**
+ * The only session URIs the app will ever PUT bytes to (§8.1, S1 finding 6): Drive's own upload endpoint with an
+ * upload_id. Checked when Drive hands the URI over and again before every PUT.
+ */
+function isDriveSessionUri_(uri) {
+  return (
+    typeof uri === 'string' &&
+    uri.length <= 2000 &&
+    uri.indexOf(DRIVE_UPLOAD_URL + '?') === 0 &&
+    /[?&]upload_id=[^&]+/.test(uri) &&
+    !/[\s#]/.test(uri)
+  );
+}
+
+/**
+ * Starts a resumable upload session (F7) for a file in `parentId`. Returns {uri, status}: uri is null when Drive
+ * refuses or hands back a URI that fails the prefix check. The URI is a credential: callers keep it in Script
+ * Properties only and never log it.
+ */
+function driveStartResumable_(name, mime, size, parentId) {
+  const r = driveRequest_(
+    'post',
+    DRIVE_UPLOAD_URL + driveQuery_({ uploadType: 'resumable', fields: 'id' }),
+    { name: name, mimeType: mime, parents: [parentId] },
+    { 'X-Upload-Content-Type': mime, 'X-Upload-Content-Length': String(size) },
+  );
+  if (r.code !== 200) return { uri: null, status: r.code };
+  const uri = headerValue_(r.headers, 'Location');
+  return isDriveSessionUri_(uri) ? { uri: uri, status: 200 } : { uri: null, status: 'bad-uri' };
+}
+
+/**
+ * PUTs one chunk to a session URI. **No Authorization header**: the session URI is its own credential, so a bad
+ * URI never receives Brian's token (§8.1). Never follows redirects (a 308 is Drive's "resume incomplete").
+ * Returns {code, headers, body}; a URI failing the prefix check is never fetched, and a thrown fetch error
+ * (network, timeout) is code 0.
+ */
+function drivePutChunk_(uri, bytes, offset, total, mime) {
+  if (!isDriveSessionUri_(uri)) return { code: 0, headers: {}, body: null };
+  let res;
+  try {
+    res = UrlFetchApp.fetch(uri, {
+      method: 'put',
+      contentType: mime,
+      payload: bytes,
+      headers: { 'Content-Range': 'bytes ' + offset + '-' + (offset + bytes.length - 1) + '/' + total },
+      followRedirects: false,
+      muteHttpExceptions: true,
+    });
+  } catch (err) {
+    return { code: 0, headers: {}, body: null };
+  }
+  const code = res.getResponseCode();
+  let body = null;
+  if (code === 200 || code === 201) {
+    try {
+      body = JSON.parse(res.getContentText());
+    } catch (err) {
+      body = null;
+    }
+  }
+  return { code: code, headers: res.getHeaders(), body: body };
+}
+
+/** Bytes Drive holds after a 308: end of `Range: bytes=0-<last>` + 1; no Range header = 0 (§8.1). -1 if unreadable. */
+function driveReceivedFromRange_(headers) {
+  const range = headerValue_(headers, 'Range').trim();
+  if (!range) return 0;
+  const m = /^bytes=0-(\d{1,12})$/.exec(range);
+  return m ? Number(m[1]) + 1 : -1;
+}
+
+/** Moves a file between folders and renames it (§8.1 step 3). Throws a DriveError on failure. */
+function driveMoveFile_(id, addParent, removeParent, name) {
+  const r = driveRequest_(
+    'patch',
+    DRIVE_FILES_URL + '/' + encodeURIComponent(id) + driveQuery_({ addParents: addParent, removeParents: removeParent, fields: 'id' }),
+    { name: name },
+  );
+  if (r.code !== 200) throw driveFailure_('move', r.code);
+}
+
+/**
+ * Hard-deletes an app-made file: allowed under drive.file and skips the trash (§11.1 staging). A 404 counts as
+ * done. Throws a DriveError on any other failure.
+ */
+function driveDeleteFile_(id) {
+  const r = driveRequest_('delete', DRIVE_FILES_URL + '/' + encodeURIComponent(id));
+  if (r.code !== 204 && r.code !== 200 && r.code !== 404) throw driveFailure_('delete', r.code);
+}
+
+// ---- src/filetypes.gs ----
+/**
+ * Upload file types (§8.3, §8.4): allowed extensions per role, the server-chosen MIME, the first-bytes check,
+ * file name sanitising, and photo metadata scrubbing.
+ * Byte arrays here are Apps Script's signed bytes (-128..127): always read them with `& 255`.
+ */
+
+/** Extension (lowercase, no dot) -> {role, mime, magic}. The MIME is set from this, never from the client. */
+const FILE_TYPES = {
+  stl: { role: 'model', mime: 'model/stl', magic: 'stl' },
+  '3mf': { role: 'model', mime: 'model/3mf', magic: 'zip' },
+  step: { role: 'model', mime: 'model/step', magic: 'step' },
+  stp: { role: 'model', mime: 'model/step', magic: 'step' },
+  jpg: { role: 'photo', mime: 'image/jpeg', magic: 'jpeg' },
+  jpeg: { role: 'photo', mime: 'image/jpeg', magic: 'jpeg' },
+};
+
+const FILE_NAME_MAX = 100;
+const ASCII_STL_PROBE = 512;
+
+/** The lowercased extension of a base name ('' if none), e.g. "Clip.STL" -> "stl". */
+function fileExtension_(baseName) {
+  const s = String(baseName);
+  const dot = s.lastIndexOf('.');
+  if (dot < 0 || dot === s.length - 1) return '';
+  return s.slice(dot + 1).toLowerCase();
+}
+
+/** The file type for a role and extension, or null when the extension isn't allowed for that role. */
+function fileTypeFor_(role, ext) {
+  const t = Object.prototype.hasOwnProperty.call(FILE_TYPES, ext) ? FILE_TYPES[ext] : null;
+  return t && t.role === role ? t : null;
+}
+
+/** The base name only: everything after the last / or \ (a browser may send a full path). */
+function baseFileName_(name) {
+  const s = cleanText_(name);
+  return s.slice(Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\')) + 1).trim();
+}
+
+/**
+ * §8.4: keep the base name, replace anything outside [A-Za-z0-9 ._()-] with _, collapse repeats, cap at 100
+ * chars, and force the lowercased checked extension. Leading dots go too (no hidden files).
+ */
+function sanitizeFileName_(baseName, ext) {
+  const s = String(baseName);
+  const dot = s.lastIndexOf('.');
+  let stem = (dot > 0 ? s.slice(0, dot) : dot === 0 ? '' : s)
+    .replace(/[^A-Za-z0-9 ._()-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/ +/g, ' ')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^[\s._]+|[\s.]+$/g, '');
+  stem = stem.slice(0, FILE_NAME_MAX - ext.length - 1).replace(/[\s.]+$/g, '');
+  return (stem || 'file') + '.' + ext;
+}
+
+/** True if the first bytes match the type's rule (§8.3). `head` is chunk 0; `size` is the declared size. */
+function magicBytesOk_(type, head, size) {
+  const b = function (i) {
+    return i < head.length ? head[i] & 255 : -1;
+  };
+  switch (type.magic) {
+    case 'jpeg':
+      return b(0) === 0xff && b(1) === 0xd8 && b(2) === 0xff;
+    case 'zip':
+      return b(0) === 0x50 && b(1) === 0x4b && b(2) === 0x03 && b(3) === 0x04;
+    case 'step':
+      return startsWithAscii_(head, skipBomAndSpace_(head), 'ISO-10303-21;');
+    case 'stl':
+      return binaryStlOk_(head, size) || asciiStlOk_(head);
+    default:
+      return false;
+  }
+}
+
+/** Binary STL: size == 84 + 50 × uint32le(bytes 80-83). Checked first, so a binary header starting "solid" passes. */
+function binaryStlOk_(head, size) {
+  if (head.length < 84) return false;
+  const n = ((head[80] & 255) + (head[81] & 255) * 256 + (head[82] & 255) * 65536 + (head[83] & 255) * 16777216);
+  return size === 84 + 50 * n;
+}
+
+/** ASCII STL: "solid" after optional whitespace, and the first 512 bytes are printable ASCII or whitespace. */
+function asciiStlOk_(head) {
+  const end = Math.min(head.length, ASCII_STL_PROBE);
+  for (let i = 0; i < end; i += 1) {
+    const c = head[i] & 255;
+    if (!((c >= 0x20 && c <= 0x7e) || (c >= 0x09 && c <= 0x0d))) return false;
+  }
+  let i = 0;
+  while (i < end && isAsciiSpace_(head[i] & 255)) i += 1;
+  return startsWithAscii_(head, i, 'solid');
+}
+
+function isAsciiSpace_(c) {
+  return c === 0x20 || (c >= 0x09 && c <= 0x0d);
+}
+
+/** Index after an optional UTF-8 BOM and whitespace. */
+function skipBomAndSpace_(head) {
+  let i = 0;
+  if ((head[0] & 255) === 0xef && (head[1] & 255) === 0xbb && (head[2] & 255) === 0xbf) i = 3;
+  while (i < head.length && isAsciiSpace_(head[i] & 255)) i += 1;
+  return i;
+}
+
+function startsWithAscii_(head, at, text) {
+  if (head.length < at + text.length) return false;
+  for (let k = 0; k < text.length; k += 1) {
+    if ((head[at + k] & 255) !== text.charCodeAt(k)) return false;
+  }
+  return true;
+}
+
+/**
+ * Defence in depth for photo privacy (§13 "EXIF stripped from photos"; the browser re-encodes to JPEG, which
+ * already drops it). Turns every APP1 (Exif, XMP: where GPS lives) and APP13 (IPTC) segment before the image
+ * data into a zero-filled COM segment of the same length, in place. The byte count doesn't change, so the
+ * declared size and Drive's X-Upload-Content-Length still hold. A photo is always a single chunk (photo cap
+ * 2.5 MB < chunkSize), so the whole file is in `bytes`. Returns the number of segments scrubbed.
+ */
+function scrubJpegMetadata_(bytes) {
+  let scrubbed = 0;
+  let i = 2;
+  while (i + 4 <= bytes.length) {
+    if ((bytes[i] & 255) !== 0xff) break;
+    const marker = bytes[i + 1] & 255;
+    if (marker === 0xff) {
+      i += 1; // fill byte
+      continue;
+    }
+    if (marker === 0xda || marker === 0xd9) break; // start of scan / end of image: no more metadata
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      i += 2; // markers without a length
+      continue;
+    }
+    const len = (bytes[i + 2] & 255) * 256 + (bytes[i + 3] & 255);
+    if (len < 2 || i + 2 + len > bytes.length) break;
+    if (marker === 0xe1 || marker === 0xed) {
+      bytes[i + 1] = 0xfe - 256; // COM, stored as a signed byte
+      for (let k = i + 4; k < i + 2 + len; k += 1) bytes[k] = 0;
+      scrubbed += 1;
+    }
+    i += 2 + len;
+  }
+  return scrubbed;
 }
 
 // ---- src/gate.gs ----
@@ -1268,7 +1529,7 @@ function redactSecrets_(text) {
  * Tickets (§6.1 submit / ticket.get / ticket.reply, §6.3 validation, §10 creation).
  * - submit: session, honeypot, server-side fill time, validation, uploads, then under the script lock: replay,
  *   day cap, one ticket per email address per day, counter, row. After the lock: Drive folder, uploads attach
- *   seam (B4), created email (inline, outbox fallback).
+ *   (uploads.gs), created email (inline, outbox fallback).
  * - ticket.get / ticket.reply: the link key is checked before anything else (links.gs). Only signed, in-cap
  *   owner text is shown (§11.2); draft and note rows never are.
  */
@@ -1397,7 +1658,7 @@ function afterCreate_(n, row, title, uploadRows) {
     const folder = driveCreateFolder_(ticketFolderName_(n, title), rootId);
     t.setCell(row, 'sys_folder_id', folder.id);
     t.setCell(row, 'folder_url', folder.webViewLink || '');
-    attachUploads_(n, folder.id, uploadRows);
+    if (uploadRows.length) attachUploads_(n, folder.id);
   } catch (err) {
     logEvent_({
       level: 'error',
@@ -1481,16 +1742,6 @@ function claimUploads_(uploadRows, n) {
   uploadRows.forEach(function (u) {
     t.setCell(u._row, 'ticket', n);
   });
-}
-
-/**
- * SEAM for task B4 (§8.1 step 3): move each claimed upload from `_staging` to the ticket folder
- * (`PATCH files/<id>?addParents=<folderId>&removeParents=<staging>`), rename it (§5.4: `model - <name>`,
- * `photo 1.jpg` …) and set its row to `attached`. Until B4 lands the rows stay `complete` with `ticket` set,
- * which is exactly the state tick retries (§11 step 4), so nothing is lost.
- */
-function attachUploads_(n, folderId, uploadRows) {
-  return uploadRows.length === 0;
 }
 
 // ---------------------------------------------------------------------------------------------- validation
@@ -1840,6 +2091,343 @@ function tick() {}
 function daily() {}
 
 function onOwnerEdit(e) {}
+
+// ---- src/uploads.gs ----
+/**
+ * Uploads (§6.1 upload.start / upload.chunk, §8; S1 findings 4, 6, 15).
+ * - upload.start: session, role, extension, size, per-session caps (CacheService `sess:<sid>`), the storage pause
+ *   and the day cap (checked, not counted: declared sizes never burn it). Then a Drive resumable session in
+ *   `_staging`; its URI lives only in Script Properties `UPLOAD_URI_<uploadId>`, never in the Sheet.
+ * - upload.chunk: per-upload mutex (`inflight:<uploadId>`, BUSY), offset must equal bytes_received, magic bytes
+ *   at offset 0 before anything reaches Drive, PUT without Authorization, bytes_received only from Drive's 308
+ *   Range header, size check on completion, day bytes counted on arrival.
+ * - submit (tickets.gs) claims complete uploads; attachUploads_ moves them into the ticket folder.
+ * - purgeStagingUpload_ is the hard-delete hook for `daily` (B8, §11.1).
+ */
+
+const UPLOAD_INFLIGHT_TTL_S = 120;
+const SESSION_COUNTS_TTL_S = 7200;
+const UPLOAD_NAME_RAW_MAX = 255;
+const STAGING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+// ---------------------------------------------------------------------------------------------- upload.start
+
+function actionUploadStart_(req) {
+  const session = verifySession_(req.session);
+  if (ticketForSession_(session.sid)) throw deskError_('SESSION_USED');
+
+  const fields = {};
+  const role = req.role;
+  if (role === undefined || role === null || role === '') fields.role = 'required';
+  else if (role !== 'model' && role !== 'photo') fields.role = 'invalid';
+  let base = '';
+  if (req.name === undefined || req.name === null) fields.name = 'required';
+  else if (typeof req.name !== 'string') fields.name = 'invalid';
+  else if (req.name.length > UPLOAD_NAME_RAW_MAX) fields.name = 'too_long';
+  else {
+    base = baseFileName_(req.name);
+    if (!base) fields.name = 'required';
+  }
+  const size = req.size;
+  if (size === undefined || size === null) fields.size = 'required';
+  else if (typeof size !== 'number' || !Number.isInteger(size)) fields.size = 'invalid';
+  else if (size < 1) fields.size = 'out_of_range';
+  if (Object.keys(fields).length) throw deskError_('VALIDATION', { fields: fields });
+
+  const ext = fileExtension_(base);
+  const type = fileTypeFor_(role, ext);
+  if (!type) throw deskError_('FILE_TYPE');
+  if (size > (role === 'model' ? LIMITS.modelMaxBytes : LIMITS.photoMaxBytes)) throw deskError_('FILE_TOO_BIG');
+  const fileName = sanitizeFileName_(base, ext);
+
+  withScriptLock_(function () {
+    const counts = sessionUploadCounts_(session.sid);
+    if (counts.starts >= LIMITS.sessionUploadStarts || counts.bytes + size > LIMITS.sessionDeclaredBytes) {
+      throw deskError_('RATE_LIMITED', { scope: 'session' });
+    }
+    if (uploadsPaused_()) throw deskError_('RATE_LIMITED', { scope: 'day' });
+    // Checked against bytes already received today; nothing is added here (S1 finding 4).
+    if (dayCounters_().uploadBytes + size > dayUploadCapBytes_()) throw deskError_('RATE_LIMITED', { scope: 'day' });
+    CacheService.getScriptCache().put(
+      sessionCountsKey_(session.sid),
+      JSON.stringify({ starts: counts.starts + 1, bytes: counts.bytes + size }),
+      SESSION_COUNTS_TTL_S,
+    );
+  });
+
+  const stagingId = getProp_(PROP.STAGING_FOLDER_ID);
+  if (!stagingId) throw new Error('STAGING_FOLDER_ID missing: run setup');
+  const started = driveStartResumable_(fileName, type.mime, size, stagingId);
+  if (!started.uri) {
+    logEvent_({ level: 'error', action: 'upload.start', code: 'UPLOAD_FAILED', detail: 'start HTTP ' + started.status });
+    throw deskError_('UPLOAD_FAILED');
+  }
+
+  const uploadId = randomHex_(32);
+  // Row first, then the URI property: a property never exists without its row, so `daily` can treat a
+  // UPLOAD_URI_* property with no open row as an orphan.
+  requireTable_('uploads').append({
+    upload_id: uploadId,
+    session_id: session.sid,
+    ticket: '',
+    role: role,
+    file_name: fileName,
+    mime: type.mime,
+    size_declared: size,
+    bytes_received: 0,
+    status: 'open',
+    drive_file_id: '',
+    created_at: new Date(),
+  });
+  setProp_(PROP.UPLOAD_URI_PREFIX + uploadId, started.uri);
+  return { uploadId: uploadId, chunkSize: LIMITS.chunkSize };
+}
+
+function sessionCountsKey_(sid) {
+  return 'sess:' + sid;
+}
+
+/** Per-session soft counters (§7): {starts, bytes declared}. Eviction only resets these; day caps are durable. */
+function sessionUploadCounts_(sid) {
+  let c = null;
+  try {
+    c = JSON.parse(CacheService.getScriptCache().get(sessionCountsKey_(sid)) || 'null');
+  } catch (err) {
+    c = null;
+  }
+  const starts = c && Number.isInteger(c.starts) && c.starts >= 0 ? c.starts : 0;
+  const bytes = c && Number.isFinite(c.bytes) && c.bytes >= 0 ? c.bytes : 0;
+  return { starts: starts, bytes: bytes };
+}
+
+/** UPLOADS_PAUSED (set by `daily` below 2 GB free, §11) stops new uploads; text-only requests still work. */
+function uploadsPaused_() {
+  const v = getProp_(PROP.UPLOADS_PAUSED);
+  return v !== null && String(v).trim() !== '';
+}
+
+/** LIMIT_UPLOAD_MB_PER_DAY in bytes (MiB: 100 = 104,857,600, four full-size models, §8.2). */
+function dayUploadCapBytes_() {
+  return limit_('LIMIT_UPLOAD_MB_PER_DAY') * 1048576;
+}
+
+// ---------------------------------------------------------------------------------------------- upload.chunk
+
+function actionUploadChunk_(req) {
+  const session = verifySession_(req.session);
+  if (typeof req.uploadId !== 'string' || !UPLOAD_ID_.test(req.uploadId)) throw deskError_('UPLOAD_NOT_FOUND');
+  if (typeof req.offset !== 'number' || !Number.isInteger(req.offset) || req.offset < 0) throw deskError_('BAD_REQUEST');
+  if (typeof req.data !== 'string' || req.data.length === 0) throw deskError_('BAD_REQUEST');
+  if (ticketForSession_(session.sid)) throw deskError_('SESSION_USED');
+  const uploadId = req.uploadId;
+  const t = requireTable_('uploads');
+  const rowNumber = findUploadRow_(t, uploadId, session.sid);
+  if (!rowNumber) throw deskError_('UPLOAD_NOT_FOUND');
+
+  // Per-upload mutex (S1 finding 15): one chunk of an upload at a time, so two sends can't both pass the offset check.
+  const inflightKey = 'inflight:' + uploadId;
+  withScriptLock_(function () {
+    const cache = CacheService.getScriptCache();
+    if (cache.get(inflightKey) !== null) throw deskError_('BUSY');
+    cache.put(inflightKey, '1', UPLOAD_INFLIGHT_TTL_S);
+  });
+  const accepted = { bytes: 0 };
+  try {
+    return receiveChunk_(t, rowNumber, uploadId, req.offset, req.data, accepted);
+  } finally {
+    finishChunk_(inflightKey, accepted.bytes);
+  }
+}
+
+/** The `uploads` row number for this id owned by this session, or 0. */
+function findUploadRow_(t, uploadId, sid) {
+  const rows = t.findRows('upload_id', uploadId);
+  for (let i = 0; i < rows.length; i += 1) {
+    if (String(t.getCell(rows[i], 'session_id')) === sid) return rows[i];
+  }
+  return 0;
+}
+
+/** Holding the upload's mutex: checks the chunk, forwards it to Drive and records what Drive says it holds. */
+function receiveChunk_(t, rowNumber, uploadId, offset, data, accepted) {
+  const rec = t.readRow(rowNumber);
+  const status = String(rec.status);
+  const size = Number(rec.size_declared);
+  const received = Number(rec.bytes_received) || 0;
+  // A complete upload not yet claimed: a resend of its last chunk (lost response) learns it is done.
+  if (status === 'complete' && String(rec.ticket) === '') throw deskError_('UPLOAD_OFFSET', { expectedOffset: size });
+  if (status !== 'open' || !Number.isInteger(size) || size < 1) throw deskError_('UPLOAD_NOT_FOUND');
+  if (offset !== received) throw deskError_('UPLOAD_OFFSET', { expectedOffset: received });
+
+  let bytes;
+  try {
+    bytes = Utilities.base64Decode(data);
+  } catch (err) {
+    throw deskError_('BAD_REQUEST');
+  }
+  const len = bytes.length;
+  if (len === 0) throw deskError_('BAD_REQUEST');
+  if (offset + len > size) throw deskError_('FILE_TOO_BIG');
+  // Every chunk but the last is exactly chunkSize (a multiple of 256 KiB, F7).
+  if (len !== LIMITS.chunkSize && offset + len !== size) throw deskError_('BAD_REQUEST');
+
+  const ext = fileExtension_(rec.file_name);
+  const type = Object.prototype.hasOwnProperty.call(FILE_TYPES, ext) ? FILE_TYPES[ext] : null;
+  if (offset === 0) {
+    // Before anything reaches Drive (§8.3).
+    if (!type || type.role !== String(rec.role) || !magicBytesOk_(type, bytes, size)) {
+      failUpload_(t, rowNumber, uploadId, 'FILE_TYPE', '');
+      throw deskError_('FILE_TYPE');
+    }
+    if (type.magic === 'jpeg') scrubJpegMetadata_(bytes);
+  }
+
+  const uri = getProp_(PROP.UPLOAD_URI_PREFIX + uploadId);
+  if (!isDriveSessionUri_(uri)) {
+    // Missing or not Drive's: never fetched (S1 finding 6).
+    failUpload_(t, rowNumber, uploadId, 'UPLOAD_URI', 'bad or missing session uri');
+    throw deskError_('UPLOAD_FAILED');
+  }
+  const put = drivePutChunk_(uri, bytes, offset, size, type ? type.mime : String(rec.mime));
+
+  if (put.code === 308) {
+    const got = driveReceivedFromRange_(put.headers);
+    if (got < 0 || got > offset + len || got >= size) {
+      failUpload_(t, rowNumber, uploadId, 'UPLOAD_FAILED', 'HTTP 308 bad range');
+      throw deskError_('UPLOAD_FAILED');
+    }
+    accepted.bytes = Math.max(0, got - offset);
+    t.setCell(rowNumber, 'bytes_received', got);
+    return { received: got, complete: false };
+  }
+
+  if (put.code === 200 || put.code === 201) {
+    accepted.bytes = len;
+    const fileId = put.body && typeof put.body.id === 'string' ? put.body.id : '';
+    let driveSize = null;
+    if (fileId) {
+      try {
+        const meta = driveGetFile_(fileId, 'size');
+        driveSize = meta ? Number(meta.size) : null;
+      } catch (err) {
+        driveSize = null;
+      }
+    }
+    if (driveSize !== size) {
+      if (fileId) {
+        try {
+          driveDeleteFile_(fileId);
+        } catch (err) {
+          logEvent_({ level: 'warn', action: 'upload.chunk', code: 'STAGING_DELETE', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
+        }
+      }
+      failUpload_(t, rowNumber, uploadId, 'UPLOAD_FAILED', fileId ? 'size mismatch' : 'HTTP ' + put.code + ' no id');
+      throw deskError_('UPLOAD_FAILED');
+    }
+    t.setCell(rowNumber, 'drive_file_id', fileId);
+    t.setCell(rowNumber, 'bytes_received', size);
+    t.setCell(rowNumber, 'status', 'complete');
+    scriptProps_().deleteProperty(PROP.UPLOAD_URI_PREFIX + uploadId);
+    return { received: size, complete: true };
+  }
+
+  failUpload_(t, rowNumber, uploadId, 'UPLOAD_FAILED', put.code ? 'HTTP ' + put.code : 'fetch error');
+  throw deskError_('UPLOAD_FAILED');
+}
+
+/** Marks the row failed and forgets its session URI; the client restarts the file from upload.start. */
+function failUpload_(t, rowNumber, uploadId, code, detail) {
+  t.setCell(rowNumber, 'status', 'failed');
+  scriptProps_().deleteProperty(PROP.UPLOAD_URI_PREFIX + uploadId);
+  logEvent_({ level: code === 'FILE_TYPE' ? 'warn' : 'error', action: 'upload.chunk', code: code, detail: detail });
+}
+
+/**
+ * Under the script lock: counts the bytes Drive accepted against today's cap (on arrival, S1 finding 4), then
+ * releases the upload's mutex. Never throws (it runs in a finally). If the lock stays busy the count is skipped
+ * and logged rather than written unlocked, which could lose a concurrent ticket count.
+ */
+function finishChunk_(inflightKey, acceptedBytes) {
+  try {
+    const lock = LockService.getScriptLock();
+    if (lock.tryLock(LIMITS.lockWaitMs)) {
+      try {
+        if (acceptedBytes > 0) bumpDayCounter_('uploadBytes', acceptedBytes);
+        CacheService.getScriptCache().remove(inflightKey);
+      } finally {
+        lock.releaseLock();
+      }
+      return;
+    }
+    if (acceptedBytes > 0) logEvent_({ level: 'warn', action: 'upload.chunk', code: 'UPLOAD_COUNT_SKIPPED', detail: 'lock busy' });
+    CacheService.getScriptCache().remove(inflightKey);
+  } catch (err) {
+    logEvent_({ level: 'error', action: 'upload.chunk', code: 'UPLOAD_FINISH', detail: 'error' });
+  }
+}
+
+// ---------------------------------------------------------------------------------------------- attach (submit, tick)
+
+/**
+ * §8.1 step 3: moves ticket n's claimed uploads (status `complete`, `ticket` = n) from `_staging` into the ticket
+ * folder, renames them (§5.4: `model - <name>`, `photo 1.jpg` …, photos numbered in Sheet order like the ticket
+ * page) and marks them `attached`. A file that fails stays `complete` for tick to retry (§11 step 4). Returns true
+ * when nothing is left to move. Never throws for one file's failure.
+ */
+function attachUploads_(n, folderId) {
+  const t = requireTable_('uploads');
+  const stagingId = getProp_(PROP.STAGING_FOLDER_ID);
+  let photo = 0;
+  let ok = true;
+  t.readRecords().forEach(function (u) {
+    if (String(u.ticket) === '' || Number(u.ticket) !== n) return;
+    const status = String(u.status);
+    if (status !== 'complete' && status !== 'attached') return;
+    const role = String(u.role);
+    if (role === 'photo') photo += 1;
+    if (status === 'attached') return;
+    const fileId = String(u.drive_file_id);
+    const name = role === 'model' ? 'model - ' + String(u.file_name) : 'photo ' + photo + '.jpg';
+    try {
+      if (!fileId || !folderId || !stagingId) throw new Error('attach: missing id');
+      driveMoveFile_(fileId, folderId, stagingId, name);
+      t.setCell(u._row, 'status', 'attached');
+    } catch (err) {
+      ok = false;
+      logEvent_({
+        level: 'error',
+        action: 'attach',
+        ticket: n,
+        code: 'ATTACH_FAILED',
+        detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error',
+      });
+    }
+  });
+  return ok;
+}
+
+// ---------------------------------------------------------------------------------------------- staging (daily, B8)
+
+/** An upload never attached to a ticket and older than 24 h (§11.1 staging). */
+function isStaleStagingUpload_(rec, nowMs) {
+  const status = String(rec.status);
+  if (status !== 'open' && status !== 'complete' && status !== 'failed') return false;
+  if (String(rec.ticket) !== '') return false;
+  const at = cellDate_(rec.created_at);
+  return !!at && nowMs - at.getTime() >= STAGING_MAX_AGE_MS;
+}
+
+/**
+ * Hook for `daily` (B8, §11.1): hard-deletes an unattached upload's staging file (`DELETE`, never trash, so it
+ * never sits in Brian's quota), drops its session URI property and marks the row `purged`. Throws a DriveError
+ * if Drive refuses the delete (the row is left as it was for the next run).
+ */
+function purgeStagingUpload_(t, rec) {
+  const fileId = String(rec.drive_file_id);
+  if (fileId) driveDeleteFile_(fileId);
+  scriptProps_().deleteProperty(PROP.UPLOAD_URI_PREFIX + String(rec.upload_id));
+  t.setCell(rec._row, 'status', 'purged');
+}
 
 // ---- src/util.gs ----
 /**

@@ -11,12 +11,20 @@ function driveQuery_(params) {
   return parts.length ? '?' + parts.join('&') : '';
 }
 
-/** One authorized call to the Drive files API. Returns {code, body (parsed JSON or null), headers}. */
-function driveRequest_(method, url, json) {
+/**
+ * One authorized call to the Drive API. Returns {code, body (parsed JSON or null), headers}.
+ * `extraHeaders` are added to the Authorization header (e.g. X-Upload-Content-Length).
+ */
+function driveRequest_(method, url, json, extraHeaders) {
+  const headers = { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() };
+  Object.keys(extraHeaders || {}).forEach(function (k) {
+    headers[k] = extraHeaders[k];
+  });
   const params = {
     method: method,
     muteHttpExceptions: true,
-    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    followRedirects: false,
+    headers: headers,
   };
   if (json !== undefined) {
     params.contentType = 'application/json; charset=UTF-8';
@@ -65,4 +73,108 @@ function driveFolderUsable_(id, parentId) {
   const f = driveGetFile_(id, 'id,mimeType,trashed,parents');
   if (!f || f.trashed || f.mimeType !== DRIVE_FOLDER_MIME) return false;
   return !parentId || (f.parents || []).indexOf(parentId) >= 0;
+}
+
+/** A response header by name, case-insensitively ('' if absent). UrlFetchApp's header casing isn't fixed. */
+function headerValue_(headers, name) {
+  const want = name.toLowerCase();
+  const keys = Object.keys(headers || {});
+  for (let i = 0; i < keys.length; i += 1) {
+    if (keys[i].toLowerCase() === want) {
+      const v = headers[keys[i]];
+      return Array.isArray(v) ? String(v[0]) : String(v);
+    }
+  }
+  return '';
+}
+
+/**
+ * The only session URIs the app will ever PUT bytes to (§8.1, S1 finding 6): Drive's own upload endpoint with an
+ * upload_id. Checked when Drive hands the URI over and again before every PUT.
+ */
+function isDriveSessionUri_(uri) {
+  return (
+    typeof uri === 'string' &&
+    uri.length <= 2000 &&
+    uri.indexOf(DRIVE_UPLOAD_URL + '?') === 0 &&
+    /[?&]upload_id=[^&]+/.test(uri) &&
+    !/[\s#]/.test(uri)
+  );
+}
+
+/**
+ * Starts a resumable upload session (F7) for a file in `parentId`. Returns {uri, status}: uri is null when Drive
+ * refuses or hands back a URI that fails the prefix check. The URI is a credential: callers keep it in Script
+ * Properties only and never log it.
+ */
+function driveStartResumable_(name, mime, size, parentId) {
+  const r = driveRequest_(
+    'post',
+    DRIVE_UPLOAD_URL + driveQuery_({ uploadType: 'resumable', fields: 'id' }),
+    { name: name, mimeType: mime, parents: [parentId] },
+    { 'X-Upload-Content-Type': mime, 'X-Upload-Content-Length': String(size) },
+  );
+  if (r.code !== 200) return { uri: null, status: r.code };
+  const uri = headerValue_(r.headers, 'Location');
+  return isDriveSessionUri_(uri) ? { uri: uri, status: 200 } : { uri: null, status: 'bad-uri' };
+}
+
+/**
+ * PUTs one chunk to a session URI. **No Authorization header**: the session URI is its own credential, so a bad
+ * URI never receives Brian's token (§8.1). Never follows redirects (a 308 is Drive's "resume incomplete").
+ * Returns {code, headers, body}; a URI failing the prefix check is never fetched, and a thrown fetch error
+ * (network, timeout) is code 0.
+ */
+function drivePutChunk_(uri, bytes, offset, total, mime) {
+  if (!isDriveSessionUri_(uri)) return { code: 0, headers: {}, body: null };
+  let res;
+  try {
+    res = UrlFetchApp.fetch(uri, {
+      method: 'put',
+      contentType: mime,
+      payload: bytes,
+      headers: { 'Content-Range': 'bytes ' + offset + '-' + (offset + bytes.length - 1) + '/' + total },
+      followRedirects: false,
+      muteHttpExceptions: true,
+    });
+  } catch (err) {
+    return { code: 0, headers: {}, body: null };
+  }
+  const code = res.getResponseCode();
+  let body = null;
+  if (code === 200 || code === 201) {
+    try {
+      body = JSON.parse(res.getContentText());
+    } catch (err) {
+      body = null;
+    }
+  }
+  return { code: code, headers: res.getHeaders(), body: body };
+}
+
+/** Bytes Drive holds after a 308: end of `Range: bytes=0-<last>` + 1; no Range header = 0 (§8.1). -1 if unreadable. */
+function driveReceivedFromRange_(headers) {
+  const range = headerValue_(headers, 'Range').trim();
+  if (!range) return 0;
+  const m = /^bytes=0-(\d{1,12})$/.exec(range);
+  return m ? Number(m[1]) + 1 : -1;
+}
+
+/** Moves a file between folders and renames it (§8.1 step 3). Throws a DriveError on failure. */
+function driveMoveFile_(id, addParent, removeParent, name) {
+  const r = driveRequest_(
+    'patch',
+    DRIVE_FILES_URL + '/' + encodeURIComponent(id) + driveQuery_({ addParents: addParent, removeParents: removeParent, fields: 'id' }),
+    { name: name },
+  );
+  if (r.code !== 200) throw driveFailure_('move', r.code);
+}
+
+/**
+ * Hard-deletes an app-made file: allowed under drive.file and skips the trash (§11.1 staging). A 404 counts as
+ * done. Throws a DriveError on any other failure.
+ */
+function driveDeleteFile_(id) {
+  const r = driveRequest_('delete', DRIVE_FILES_URL + '/' + encodeURIComponent(id));
+  if (r.code !== 204 && r.code !== 200 && r.code !== 404) throw driveFailure_('delete', r.code);
 }

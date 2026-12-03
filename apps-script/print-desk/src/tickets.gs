@@ -2,7 +2,7 @@
  * Tickets (§6.1 submit / ticket.get / ticket.reply, §6.3 validation, §10 creation).
  * - submit: session, honeypot, server-side fill time, validation, uploads, then under the script lock: replay,
  *   day cap, one ticket per email address per day, counter, row. After the lock: Drive folder, uploads attach
- *   seam (B4), created email (inline, outbox fallback).
+ *   (uploads.gs), created email (inline, outbox fallback).
  * - ticket.get / ticket.reply: the link key is checked before anything else (links.gs). Only signed, in-cap
  *   owner text is shown (§11.2); draft and note rows never are.
  */
@@ -131,7 +131,7 @@ function afterCreate_(n, row, title, uploadRows) {
     const folder = driveCreateFolder_(ticketFolderName_(n, title), rootId);
     t.setCell(row, 'sys_folder_id', folder.id);
     t.setCell(row, 'folder_url', folder.webViewLink || '');
-    attachUploads_(n, folder.id, uploadRows);
+    if (uploadRows.length) attachUploads_(n, folder.id);
   } catch (err) {
     logEvent_({
       level: 'error',
@@ -215,16 +215,6 @@ function claimUploads_(uploadRows, n) {
   uploadRows.forEach(function (u) {
     t.setCell(u._row, 'ticket', n);
   });
-}
-
-/**
- * SEAM for task B4 (§8.1 step 3): move each claimed upload from `_staging` to the ticket folder
- * (`PATCH files/<id>?addParents=<folderId>&removeParents=<staging>`), rename it (§5.4: `model - <name>`,
- * `photo 1.jpg` …) and set its row to `attached`. Until B4 lands the rows stay `complete` with `ticket` set,
- * which is exactly the state tick retries (§11 step 4), so nothing is lost.
- */
-function attachUploads_(n, folderId, uploadRows) {
-  return uploadRows.length === 0;
 }
 
 // ---------------------------------------------------------------------------------------------- validation
