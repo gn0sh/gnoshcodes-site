@@ -1,17 +1,19 @@
 # Status: gnoshcodes-site
 
 ## Print Desk (private, PIN-gated print requests) — draft PR #23
-- Stage: build, M3 review. Brian chose (Dec 2 CT) the Google Apps Script backend and an own PIN page over a Google Form.
+- Stage: M3 cleared (code delta APPROVE, security delta CLEAR at 0704731; docs D1/D2 fixed 216beb5). Tickets start at #1101 (the Lead). Brian chose (Dec 2 CT) the Google Apps Script backend and an own PIN page over a Google Form.
 - Done: design + S1; frontend F1-F7 (e2e + axe: 0 violations); backend B1-B9, B4.1; D1 publish script; M1 code review approved; M2 security OK after storage invariant; M3 code review approve-with-nits.
-- Blocked: M3 security BLOCK (2nd hit of print-desk-lead/injection-exfil: unsigned requester fields visible on ticket page). Architect writing the invariant + consumer list; then B7.1 fixes, code-review nits S1-S3/N1-N6, M2 low #5 refund, then security delta.
+- Lead sweep gate: L1 brief rule (writer running) + Lead kit guard for browser/Sheets writes (print-desk-lead/ui-channel, devops running). Both need security review, then the kit install on Brian's PC in R1.
 - Next: Q1/Q2 QA, T1 README check, D2 release prep, L1 Lead brief, one card to Brian (setup + R1 + deploy; hard stop 1).
-- L1 (Lead brief rules from architecture §12.4): deferred. The Lead's brief has a hard size cap (lead-hooks test BRIEF_MAX, 6250 chars) with no room; needs a trim or a separate rules file the kit installs. Must land before any Lead sweep of the desk Sheet. The Lead was told by note (Dec 3) not to sweep until then.
+- L1: fitting the rule by trimming the brief (BRIEF_MAX not raised: memory would lose room). The Lead was told by note (Dec 3) not to sweep until it lands.
+- Pacing (Dec 3 12:24 AM CT note): one subagent at a time until ~6:24 AM CT.
 - B10: blank ticket rows 1 year after close, due 2027-11-15.
 
 ## Waiting on the CEO
 (none)
 
 ## Problem-key ledger
+- print-desk-lead/injection-exfil: 2 hits (S1, M3) → invariant by architect, cleared by ADR 0002. print-desk-lead/ui-channel: 1 hit (M3 delta). print-desk-docs/ticket-seed-drift: 1 hit.
 - S1 keys: print-desk-lead/injection-exfil (high, fixed in design), print-desk-mail/*, print-desk-upload/*, print-desk-gate/*, print-desk-sheet/*, print-desk-privacy/retention, print-desk-log/redaction, print-desk-web/framing-https, print-desk-ticket/check-order, print-desk-scope/fallbacks. One hit each (design stage).
 
 ## Run ledger
@@ -34,4 +36,9 @@
 | 2026-12-03 | backend-engineer | opus/high | B4.1 storage; B7, B8, B9 | done |
 | 2026-12-03 | code-reviewer | opus/high | M3 review | approve with nits |
 | 2026-12-03 | security-engineer | opus/high | M3 review | block: 1 high (2nd hit lead/injection-exfil) |
-| 2026-12-03 | software-architect | opus/high | lead-exfil invariant | running |
+| 2026-12-03 | software-architect | opus/high | lead-exfil invariant (ADR 0002) | done |
+| 2026-12-03 | backend-engineer | opus/high | M3 fixes, refund, digest link, #1101 | done, 397 pass |
+| 2026-12-03 | code-reviewer | opus/high | M3 delta | approve, 2 doc nits (fixed) |
+| 2026-12-03 | security-engineer | opus/high | M3 delta + ADR 0002 | clear; 1 med (Lead kit), 1 low |
+| 2026-12-03 | technical-writer | opus/medium | L1 brief rule fit | running |
+| 2026-12-03 | devops-engineer | opus/high | Lead kit guard (ui-channel) | running |
