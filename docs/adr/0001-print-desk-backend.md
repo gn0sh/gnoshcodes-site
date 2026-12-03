@@ -3,6 +3,8 @@
 - Status: Accepted (2026-12-03). Brian confirmed Apps Script + Sheet + Drive under his account and an own PIN page
   over a Google Form. Security review S1 (`docs/reviews/security-print-desk-arch-73fac26.md`) folded in: decisions
   5, 6, 7, 8 and the consequences below changed.
+- **Partly superseded by [ADR 0002](0002-print-desk-lead-read-only.md) (2026-12-03):** in v1 the Lead only reads the
+  Sheet; decision 8's Lead writes (status, `draft`/`note` rows) no longer apply. Ticket numbers seed at #1101.
 - Feature: `print-desk`. Spec: [`docs/specs/print-desk.md`](../specs/print-desk.md). Architecture:
   [`docs/architecture/print-desk.md`](../architecture/print-desk.md).
 
