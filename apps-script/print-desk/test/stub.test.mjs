@@ -56,7 +56,7 @@ test('every example is also reachable without ?example= (magic strings, when, hp
     assert.equal((await pick({ v: 1, action: 'gate.unlock', pin: 'stub:PIN_WRONG', hp: '' })).error.code, 'PIN_WRONG');
     assert.equal((await pick({ v: 1, action: 'gate.unlock', pin: 'test-pin-000000', hp: 'x' })).error.code, 'BOT_CHECK');
     assert.equal((await pick({ v: 1, action: 'upload.start', session: 's', role: 'model', name: 'a.stl', size: 26214401 })).error.code, 'FILE_TOO_BIG');
-    assert.equal((await pick({ v: 1, action: 'ticket.get', ticket: 1010, key: 'k' })).data.status, 'ready');
+    assert.equal((await pick({ v: 1, action: 'ticket.get', ticket: 1102, key: 'k' })).data.status, 'ready');
     assert.equal((await pick({ v: 1, action: 'submit', session: 'stub:SESSION_EXPIRED' })).error.code, 'SESSION_EXPIRED');
     assert.equal((await pick({ v: 1, action: 'health', x: 'stub:INTERNAL' })).error.code, 'INTERNAL');
     assert.equal((await pick('{not json')).error.code, 'BAD_REQUEST');
@@ -82,7 +82,7 @@ test('dynamic defaults let a whole upload flow run', async () => {
     assert.equal(replay.error.expectedOffset, 4194304);
     const last = await call({ v: 1, action: 'upload.chunk', uploadId: id, offset: 4194304, data: Buffer.alloc(100).toString('base64') });
     assert.deepEqual(last.data, { received: size, complete: true });
-    const reply = await call({ v: 1, action: 'ticket.reply', ticket: 1009, key: 'k', body: 'hi', clientMsgId: 'abc', hp: '' });
+    const reply = await call({ v: 1, action: 'ticket.reply', ticket: 1101, key: 'k', body: 'hi', clientMsgId: 'abc', hp: '' });
     assert.equal(reply.data.message.body, 'hi');
     assert.equal(reply.data.message.id, 'abc');
   });
@@ -100,7 +100,7 @@ test('STUB_TICKET_PAGE_URL rewrites the ticket link; --no-redirect answers direc
     async (base) => {
       const res = await post(`${base}/exec?example=submit/ok`, {});
       assert.equal(res.redirected, false);
-      assert.match((await res.json()).data.url, /^http:\/\/localhost:9000\/ticket\.html#1009\./);
+      assert.match((await res.json()).data.url, /^http:\/\/localhost:9000\/ticket\.html#1101\./);
     },
     { redirect: false, ticketPageUrl: 'http://localhost:9000/ticket.html' },
   );
@@ -127,7 +127,7 @@ test("dev only: the stub serves the desk pages with 'self' in connect-src; the p
     const home = await fetch(`${base}/`, { redirect: 'manual' });
     assert.equal(home.headers.get('location'), `/${DESK}/`);
     const submit = await (await post(`${base}/exec?example=submit/ok`, {})).json();
-    assert.ok(submit.data.url.startsWith(`${base}/${DESK}/ticket.html#1009.`), 'ticket link points at the local page');
+    assert.ok(submit.data.url.startsWith(`${base}/${DESK}/ticket.html#1101.`), 'ticket link points at the local page');
   });
 });
 

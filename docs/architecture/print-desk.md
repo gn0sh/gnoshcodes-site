@@ -45,7 +45,7 @@ The `docs/platform-facts.md` file holds the same list for the repo.
  └──────────────────────────┘              │  time triggers: tick (5 min), daily (03:00) │
                                             └──────┬──────────────┬──────────────┬───────┘
                                      Sheet "Print Desk inbox"  Drive "Print Desk files"  MailApp
-                                     tabs tickets/messages/…   _staging/, #1009 …/        (Brian's Gmail)
+                                     tabs tickets/messages/…   _staging/, #1101 …/        (Brian's Gmail)
                                             ▲                       ▲
        Lead (Sheets connector, this Sheet only;   Brian (Sheets UI, signs desk text via onOwnerEdit;
        writes status + draft/note rows, §12.4) ─┤    downloads files from Drive) ─┘
@@ -94,7 +94,7 @@ The path is not a secret (the repo is public); the PIN and link keys are the con
 | `PRINT_DESK_PIN` | **Brian only** | the PIN, ≥ 6 characters and not weak (§7), else gate closed; 8+ characters or a short phrase recommended. Never logged, never returned |
 | `HMAC_SECRET` | `setup()` | 64 hex chars (SHA-256 of two `getUuid()` + time) |
 | `LINK_SECRET` | `setup()` | 64 hex chars, same method; `rotateLinkSecret()` replaces it (kills every link) |
-| `NEXT_TICKET` | `setup()` seeds `1009` | next number |
+| `NEXT_TICKET` | `setup()` seeds `1101` | next number |
 | `OWNER_EMAIL` | `setup()` from `Session.getEffectiveUser()` | digest and lockout recipient |
 | `ROOT_FOLDER_ID`, `STAGING_FOLDER_ID` | `setup()` | Drive folder ids |
 | `GATE_FAILS` | runtime | JSON array of epoch-ms of wrong PINs in the last 15 min |
@@ -122,7 +122,7 @@ first. **Owner** below means Brian in the Sheets UI; **Lead** writes are limited
 **`tickets`** (one row per ticket; the web app writes whole rows only on create, then single cells)
 | # | Header | Type | Written by | Notes |
 |---|---|---|---|---|
-| 1 | `ticket` | number | app | 1009, 1010, … |
+| 1 | `ticket` | number | app | 1101, 1102, … |
 | 2 | `status` | text, dropdown | app (`new`), **owner/Lead** | `new reviewing queued printing ready done waiting cancelled` (case-insensitive read) |
 | 3 | `kind` | text | app | `new print` / `reprint` / `fix` / `other` |
 | 4 | `title` | text | app | requester text, escaped (§13) |
@@ -201,7 +201,7 @@ to the newest 5,000 rows daily.
 
 ### 5.4 Drive
 `Print Desk files/` (created by `setup()` via the REST API, private, owned by Brian) contains `_staging/` and one
-folder per ticket named `#1009 <title, first 40 chars, [\\/:*?"<>|] removed>`. Files are named `model - <name>` and
+folder per ticket named `#1101 <title, first 40 chars, [\\/:*?"<>|] removed>`. Files are named `model - <name>` and
 `photo 1.jpg` … `photo 3.jpg`.
 
 ## 6. API contract (v1)
@@ -277,7 +277,7 @@ req  { "v":1, "action":"submit", "session":"…", "hp":"",
                    "colors":["white"]|["any"], "colorNote":"", "quantity":2, "size":"as designed",
                    "needBy":"2026-12-20"|"", "notes":"", "name":"Pat", "email":"pat@example.com" },
        "uploads":["<uploadId>", …] }
-data { "ticket":1009, "url":"https://gnoshcodes.com/desk-<slug>/ticket.html#1009.<key>",
+data { "ticket":1101, "url":"https://gnoshcodes.com/desk-<slug>/ticket.html#1101.<key>",
        "emailed":true|false, "replayed":false }
 errors SESSION_INVALID · SESSION_EXPIRED · BOT_CHECK · VALIDATION{fields} · UPLOAD_INCOMPLETE{uploadIds} ·
        RATE_LIMITED{scope:"day"|"email"} · BUSY
@@ -288,8 +288,8 @@ instead of sent (quota or a MailApp error); the success screen then says so.
 
 **`ticket.get`**
 ```
-req  { "v":1, "action":"ticket.get", "ticket":1009, "key":"<22 chars base64url>" }
-data { "ticket":1009, "title":"…", "kind":"new print", "status":"printing",
+req  { "v":1, "action":"ticket.get", "ticket":1101, "key":"<22 chars base64url>" }
+data { "ticket":1101, "title":"…", "kind":"new print", "status":"printing",
        "statusChangedAt":"…Z", "createdAt":"…Z", "needBy":"2026-12-20"|null, "quantity":2,
        "colors":["white"], "colorNote":"", "size":"…", "modelLink":"https://…"|null, "notes":"…",
        "name":"Pat", "emailMasked":"p***@example.com",
@@ -307,7 +307,7 @@ status values are returned as `"reviewing"`. `canReply` is true whenever the tic
 
 **`ticket.reply`**
 ```
-req  { "v":1, "action":"ticket.reply", "ticket":1009, "key":"…", "body":"≤2000 chars", "clientMsgId":"<uuid>", "hp":"" }
+req  { "v":1, "action":"ticket.reply", "ticket":1101, "key":"…", "body":"≤2000 chars", "clientMsgId":"<uuid>", "hp":"" }
 data { "message":{ "id":"<clientMsgId>", "author":"requester", "body":"…", "at":"…Z" } }
 errors TICKET_NOT_FOUND · BOT_CHECK · VALIDATION · TICKET_CLOSED (not produced in v1) ·
        RATE_LIMITED{scope:"ticket"|"day"} · BUSY
@@ -628,8 +628,8 @@ error. Each row is sent at most once (`status` is set to `sent` immediately afte
    `+tag` dropped, and for `gmail.com`/`googlemail.com` the dots dropped and the domain folded to `gmail.com`; used
    for this check only, the row keeps the address as typed. Rows created more than 36 h ago are skipped first.
 4. `n = max(NEXT_TICKET, max(tickets.ticket) + 1)`; set `NEXT_TICKET = n + 1`. **This Sheet is the only ticket
-   counter** (decided 2026-12-03): numbering continues from #1009, nothing else issues numbers, and a request that
-   arrives elsewhere gets a row here.
+   counter** for its range (decided 2026-12-03): numbering starts at #1101 because the Lead's artifact desk still
+   issues #1009 and up; nothing else issues numbers from #1101, and a request that arrives elsewhere gets a row here.
 5. `nonce` = 32 hex random; append the row (status `new`, `sys_status_notified = new`,
    `sys_email_sig = sig(["email", n, lower(email)])`).
 6. Release the lock. Then create the Drive folder, move files, write `folder_url`/`sys_folder_id`/`files`, queue and
@@ -639,7 +639,7 @@ error. Each row is sent at most once (`status` is set to `sent` immediately afte
 `Utilities.computeHmacSha256Signature(value = "<n>:<nonce>", key = LINK_SECRET)` (Apps Script order: value first,
 key second; both UTF-8 strings, the 64-hex secret used as text, not decoded), 22 characters, 128 bits. ADR 0001 §6
 uses the same arguments. **Test vector** (B5 pins it): `LINK_SECRET = "0123456789abcdef"` repeated 4 times, value
-`"1009:00112233445566778899aabbccddeeff"` → key `rW9VywiW3c54rn9k9Pv7tQ`. The session signature (§7) uses the same
+`"1101:00112233445566778899aabbccddeeff"` → key `_wP3ABVmThDnXL__9KbcVQ`. The session signature (§7) uses the same
 call order (`payload`, `key`).
 URL = `TICKET_PAGE_URL + "#" + n + "." + key`. Check, before any other check of `ticket.get` / `ticket.reply`:
 fragment must match `^(\d{4,7})\.([A-Za-z0-9_-]{22})$`; load the row; `sys_link_nonce` must be exactly 32 hex chars
@@ -882,8 +882,8 @@ disposition and the task that owns each fix are in [`docs/tasks/print-desk.md`](
 | Global lockout used as harassment | low | Brian unlocks, changes the PIN, or sets `DESK_OPEN=false`. Recorded option, not built: put the deployment id in the link fragment Brian hands out (`…/#d=<id>`) instead of `js/config.js`, so the `/exec` URL isn't in the public repo; costs a longer link and a re-share on every new deployment |
 
 ## 17. Decisions (were open questions; decided 2026-12-03)
-1. **This Sheet is the only ticket counter**, continuing from #1009 (§10). The earlier desk (#1001-#1008) issues
-   no more numbers; a request that arrives elsewhere gets a row here.
+1. **This Sheet is the only ticket counter** from #1101 on (§10; first number moved from #1009 on 2026-12-03 because
+   the Lead's artifact desk still issues #1009 and up). A request that arrives elsewhere gets a row here.
 2. **Ticket rows and messages are kept 1 year after close, then blanked** (§11.1); dated task B10.
 3. **Staging uploads are hard-deleted; closed tickets' folders are trashed 60 days after close** (§11.1), with the
    storage check and upload cap as the condition for using trash.

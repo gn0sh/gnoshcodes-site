@@ -290,19 +290,19 @@ test('P1: attach moves only files whose parent is _staging; already-moved -> att
   const { h, sid } = ready();
   const staging = h.props.api.getProperty('STAGING_FOLDER_ID');
   const root = h.props.api.getProperty('ROOT_FOLDER_ID');
-  const folder = h.drive.seedFile({ name: '1009 - clip', parents: [root], mimeType: 'application/vnd.google-apps.folder' });
+  const folder = h.drive.seedFile({ name: '1101 - clip', parents: [root], mimeType: 'application/vnd.google-apps.folder' });
   const elsewhere = h.drive.seedFile({ name: 'Brian tax return.pdf', parents: [root], mimeType: 'application/pdf' }, Buffer.alloc(8));
-  const outside = seedUpload(h, { sid, ticket: 1009, name: 'a.stl' });
-  const moved = seedUpload(h, { sid, ticket: 1009, role: 'photo', name: 'p.jpg' });
-  const trashed = seedUpload(h, { sid, ticket: 1009, role: 'photo', name: 'q.jpg' });
-  const fine = seedUpload(h, { sid, ticket: 1009, role: 'photo', name: 'r.jpg' });
+  const outside = seedUpload(h, { sid, ticket: 1101, name: 'a.stl' });
+  const moved = seedUpload(h, { sid, ticket: 1101, role: 'photo', name: 'p.jpg' });
+  const trashed = seedUpload(h, { sid, ticket: 1101, role: 'photo', name: 'q.jpg' });
+  const fine = seedUpload(h, { sid, ticket: 1101, role: 'photo', name: 'r.jpg' });
   // The Lead (or anyone with the Sheet) points a row at a file outside staging.
   h.apiWrite('uploads', rowIndex(h, outside), 'drive_file_id', elsewhere);
   // An earlier move landed but its row write didn't.
   h.drive.files.get(row(h, moved).drive_file_id).parents = [folder];
   h.drive.files.get(row(h, trashed).drive_file_id).trashed = true;
 
-  assert.equal(h.run(`attachUploads_(1009, ${JSON.stringify(folder)})`), false);
+  assert.equal(h.run(`attachUploads_(1101, ${JSON.stringify(folder)})`), false);
   const patches = h.drive.requests.filter((r) => r.method === 'PATCH' || r.method === 'DELETE');
   assert.deepEqual(patches.map((r) => r.url.split('?')[0].split('/').pop()), [row(h, fine).drive_file_id], 'only the staging file moved');
   assert.deepEqual(h.drive.view(elsewhere).parents, [root], 'the outside file is untouched');
@@ -313,7 +313,7 @@ test('P1: attach moves only files whose parent is _staging; already-moved -> att
   );
   const mism = h.rows('log').filter((l) => l.code === 'PARENT_MISMATCH');
   assert.equal(mism.length, 2);
-  assert.ok(mism.every((l) => l.level === 'warn' && l.ticket === 1009));
+  assert.ok(mism.every((l) => l.level === 'warn' && l.ticket === 1101));
   assert.deepEqual(h.drive.view(row(h, fine).drive_file_id).parents, [folder]);
   assert.ok(!staging || h.drive.view(row(h, fine).drive_file_id).parents.indexOf(staging) === -1);
 });
@@ -321,14 +321,14 @@ test('P1: attach moves only files whose parent is _staging; already-moved -> att
 test('P1: a Drive error on the parent check is ATTACH_FAILED (retried by tick), not a move', () => {
   const { h, session } = ready();
   const id = uploadFile(h, session, { bytes: asciiStl(1000) });
-  h.apiWrite('uploads', rowIndex(h, id), 'ticket', 1009);
+  h.apiWrite('uploads', rowIndex(h, id), 'ticket', 1101);
   const root = h.props.api.getProperty('ROOT_FOLDER_ID');
-  const folder = h.drive.seedFile({ name: '1009', parents: [root], mimeType: 'application/vnd.google-apps.folder' });
+  const folder = h.drive.seedFile({ name: '1101', parents: [root], mimeType: 'application/vnd.google-apps.folder' });
   h.drive.failNext({ method: 'GET', urlIncludes: 'parents', status: 503 });
-  assert.equal(h.run(`attachUploads_(1009, ${JSON.stringify(folder)})`), false);
+  assert.equal(h.run(`attachUploads_(1101, ${JSON.stringify(folder)})`), false);
   assert.ok(!h.drive.requests.some((r) => r.method === 'PATCH'));
   assert.equal(row(h, id).status, 'complete');
   assert.ok(logCodes(h).includes('ATTACH_FAILED'));
-  assert.equal(h.run(`attachUploads_(1009, ${JSON.stringify(folder)})`), true);
+  assert.equal(h.run(`attachUploads_(1101, ${JSON.stringify(folder)})`), true);
   assert.equal(row(h, id).status, 'attached');
 });

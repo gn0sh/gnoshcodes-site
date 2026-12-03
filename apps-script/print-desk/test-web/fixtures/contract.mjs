@@ -16,7 +16,7 @@ export const unlockOk = {
 export const err = (code, extra = {}) => ({ ok: false, error: Object.assign({ code, message: "msg" }, extra) });
 
 export const ticketPrinting = {
-  ticket: 1009,
+  ticket: 1101,
   title: "Dishwasher rack clip",
   kind: "new print",
   status: "printing",

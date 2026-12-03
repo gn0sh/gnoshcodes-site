@@ -24,10 +24,10 @@ test("no filament cost → no filament row", () => {
 });
 
 test("fragment parser follows §10 and rejects everything else", () => {
-  assert.deepEqual(t.parseFragment("#1009." + KEY), { ticket: 1009, key: KEY });
+  assert.deepEqual(t.parseFragment("#1101." + KEY), { ticket: 1101, key: KEY });
   assert.deepEqual(t.parseFragment("1234567." + KEY), { ticket: 1234567, key: KEY });
-  for (const bad of ["", "#", "#1009", "#1009." + KEY.slice(1), "#1009." + KEY + "x", "#100." + KEY,
-    "#12345678." + KEY, "#1009." + KEY.slice(0, 21) + "=", "#abcd." + KEY, " #1009." + KEY, null, undefined]) {
+  for (const bad of ["", "#", "#1101", "#1101." + KEY.slice(1), "#1101." + KEY + "x", "#100." + KEY,
+    "#12345678." + KEY, "#1101." + KEY.slice(0, 21) + "=", "#abcd." + KEY, " #1101." + KEY, null, undefined]) {
     assert.equal(t.parseFragment(bad), null, String(bad));
   }
 });

@@ -908,8 +908,8 @@
       "response": {
         "ok": true,
         "data": {
-          "ticket": 1009,
-          "url": "https://gnoshcodes.com/desk-SLUG/ticket.html#1009.Zq3x9TbR2mWk7NpL4vYc8A",
+          "ticket": 1101,
+          "url": "https://gnoshcodes.com/desk-SLUG/ticket.html#1101.Zq3x9TbR2mWk7NpL4vYc8A",
           "emailed": true,
           "replayed": false
         }
@@ -959,8 +959,8 @@
       "response": {
         "ok": true,
         "data": {
-          "ticket": 1009,
-          "url": "https://gnoshcodes.com/desk-SLUG/ticket.html#1009.Zq3x9TbR2mWk7NpL4vYc8A",
+          "ticket": 1101,
+          "url": "https://gnoshcodes.com/desk-SLUG/ticket.html#1101.Zq3x9TbR2mWk7NpL4vYc8A",
           "emailed": false,
           "replayed": false
         }
@@ -1003,8 +1003,8 @@
       "response": {
         "ok": true,
         "data": {
-          "ticket": 1009,
-          "url": "https://gnoshcodes.com/desk-SLUG/ticket.html#1009.Zq3x9TbR2mWk7NpL4vYc8A",
+          "ticket": 1101,
+          "url": "https://gnoshcodes.com/desk-SLUG/ticket.html#1101.Zq3x9TbR2mWk7NpL4vYc8A",
           "emailed": true,
           "replayed": true
         }
@@ -1397,7 +1397,7 @@
       "response": {
         "ok": true,
         "data": {
-          "ticket": 1009,
+          "ticket": 1101,
           "title": "Dishwasher rack clip",
           "kind": "new print",
           "status": "printing",
@@ -1452,7 +1452,7 @@
       "stub": {
         "default": true,
         "when": {
-          "ticket": 1009
+          "ticket": 1101
         }
       }
     },
@@ -1472,7 +1472,7 @@
       "response": {
         "ok": true,
         "data": {
-          "ticket": 1010,
+          "ticket": 1102,
           "title": "Dishwasher rack clip",
           "kind": "new print",
           "status": "ready",
@@ -1526,7 +1526,7 @@
       ],
       "stub": {
         "when": {
-          "ticket": 1010
+          "ticket": 1102
         }
       }
     },
@@ -1546,7 +1546,7 @@
       "response": {
         "ok": true,
         "data": {
-          "ticket": 1011,
+          "ticket": 1103,
           "title": "Dishwasher rack clip",
           "kind": "reprint",
           "status": "new",
@@ -1581,7 +1581,7 @@
       ],
       "stub": {
         "when": {
-          "ticket": 1011
+          "ticket": 1103
         }
       }
     },
@@ -1601,7 +1601,7 @@
       "response": {
         "ok": true,
         "data": {
-          "ticket": 1012,
+          "ticket": 1104,
           "title": "Dishwasher rack clip",
           "kind": "new print",
           "status": "reviewing",
@@ -1647,7 +1647,7 @@
       ],
       "stub": {
         "when": {
-          "ticket": 1012
+          "ticket": 1104
         }
       }
     },

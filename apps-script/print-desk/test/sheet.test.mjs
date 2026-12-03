@@ -30,7 +30,7 @@ test('requester strings written through the table reach no cell unescaped and re
   const h = fresh();
   const t = h.run("openTable_('tickets')");
   const record = {
-    ticket: 1009,
+    ticket: 1101,
     status: 'new',
     title: '=1+1',
     requester_name: '-x',
@@ -54,7 +54,7 @@ test('requester strings written through the table reach no cell unescaped and re
 test('non-requester strings are escaped too: single-cell writes, General-format columns, log details', () => {
   const h = fresh();
   const t = h.run("openTable_('tickets')");
-  t.append({ ticket: 1009, status: 'new', title: 'ok' });
+  t.append({ ticket: 1101, status: 'new', title: 'ok' });
   for (const v of DANGEROUS) {
     t.setCell(2, 'folder_url', v); // '@' column
     assert.equal(t.getCell(2, 'folder_url'), v);
@@ -73,14 +73,14 @@ test('columns are found by header name: moved columns still work; setCell writes
   s.getRange(1, 3).setValue('title');
   s.getRange(1, 4).setValue('kind');
   const t = h.run("openTable_('tickets')");
-  t.append({ ticket: 1009, kind: 'fix', title: 'Clip' });
+  t.append({ ticket: 1101, kind: 'fix', title: 'Clip' });
   assert.equal(s.getRange(2, 3).getValue(), 'Clip');
   assert.equal(s.getRange(2, 4).getValue(), 'fix');
   const writes = h.ss.stats.cellWrites;
   t.setCell(2, 'status', 'reviewing');
   assert.equal(h.ss.stats.cellWrites - writes, 1);
-  assert.deepEqual(t.findRows('ticket', 1009), [2]);
-  assert.deepEqual(t.findRows('ticket', 1010), []);
+  assert.deepEqual(t.findRows('ticket', 1101), [2]);
+  assert.deepEqual(t.findRows('ticket', 1102), []);
   assert.deepEqual(t.readColumn('title'), ['Clip']);
 });
 
@@ -88,7 +88,7 @@ test('readRecords is one batch read; an empty tab reads as []', () => {
   const h = fresh();
   const t = h.run("openTable_('tickets')");
   assert.deepEqual(js(h, "openTable_('tickets').readRecords()"), []);
-  for (let i = 0; i < 20; i += 1) t.append({ ticket: 1009 + i, status: 'new' });
+  for (let i = 0; i < 20; i += 1) t.append({ ticket: 1101 + i, status: 'new' });
   const before = h.ss.stats.getRange;
   assert.equal(t.readRecords().length, 20);
   assert.equal(h.ss.stats.getRange - before, 1);
@@ -112,7 +112,7 @@ test('log writer keeps only level/action/ticket/code/detail and drops pin, sessi
   const h = fresh();
   const res = js(
     h,
-    `logEvent_({ level: 'warn', action: 'gate.unlock', ticket: 1009, code: 'PIN_WRONG', detail: 'HTTP 503',
+    `logEvent_({ level: 'warn', action: 'gate.unlock', ticket: 1101, code: 'PIN_WRONG', detail: 'HTTP 503',
       pin: ${JSON.stringify(TEST_PIN)}, session: 'v1.abc.def', key: 'Zq3x9TbR2mWk7NpL4vYc8A', data: 'AAAA',
       uri: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=XYZ', email: 'pat@example.com', body: 'secret text' })`,
   );
@@ -121,7 +121,7 @@ test('log writer keeps only level/action/ticket/code/detail and drops pin, sessi
   const row = h.rows('log').at(-1);
   assert.deepEqual(
     { level: row.level, action: row.action, ticket: row.ticket, code: row.code, detail: row.detail },
-    { level: 'warn', action: 'gate.unlock', ticket: 1009, code: 'PIN_WRONG', detail: 'HTTP 503' },
+    { level: 'warn', action: 'gate.unlock', ticket: 1101, code: 'PIN_WRONG', detail: 'HTTP 503' },
   );
   assert.equal(Object.prototype.toString.call(row.at), '[object Date]');
 });
@@ -134,8 +134,8 @@ test('log detail is scrubbed of secret-looking text, and bad level/code/ticket v
     `secret ${secret}`,
     'tok v1.eyJzaWQiOiIwMTIzIn0.WlpaWlpaWlpa',
     'uri https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=ABC123def456',
-    'link https://gnoshcodes.com/desk-x/ticket.html#1009.Zq3x9TbR2mWk7NpL4vYc8A',
-    'frag #1009.Zq3x9TbR2mWk7NpL4vYc8A',
+    'link https://gnoshcodes.com/desk-x/ticket.html#1101.Zq3x9TbR2mWk7NpL4vYc8A',
+    'frag #1101.Zq3x9TbR2mWk7NpL4vYc8A',
     'mail pat@example.com',
     'auth Bearer ya29.a0AfH6SMBx',
     'nonce 00112233445566778899aabbccddeeff',
@@ -182,13 +182,13 @@ test('sig_(parts) is HMAC-SHA256(JSON.stringify(parts), HMAC_SECRET) in lowercas
   const { createHmac } = await import('node:crypto');
   const h = fresh();
   const secret = h.props.store.get('HMAC_SECRET');
-  const parts = ['desk', 1009, 'Printing it today.'];
+  const parts = ['desk', 1101, 'Printing it today.'];
   const expected = createHmac('sha256', secret).update(JSON.stringify(parts)).digest('hex');
   const got = h.run(`sig_(${JSON.stringify(parts)})`);
   assert.equal(got, expected);
   assert.equal(h.run(`sigMatches_(${JSON.stringify(parts)}, ${JSON.stringify(got)})`), true);
-  assert.equal(h.run(`sigMatches_(["desk", 1009, "Printing it today. "], ${JSON.stringify(got)})`), false);
-  assert.equal(h.run(`sigMatches_(["desk", "1009", "Printing it today."], ${JSON.stringify(got)})`), false);
+  assert.equal(h.run(`sigMatches_(["desk", 1101, "Printing it today. "], ${JSON.stringify(got)})`), false);
+  assert.equal(h.run(`sigMatches_(["desk", "1101", "Printing it today."], ${JSON.stringify(got)})`), false);
   assert.equal(h.run(`sigMatches_(${JSON.stringify(parts)}, '')`), false);
   assert.equal(h.run(`sigMatches_(${JSON.stringify(parts)}, ${JSON.stringify(got.toUpperCase())})`), false);
 });

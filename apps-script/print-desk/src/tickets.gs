@@ -165,7 +165,7 @@ function addressKey_(email) {
   return local + '@' + domain;
 }
 
-/** `#1009 <title, first 40 chars, [\/:*?"<>|] removed>` (§5.4). */
+/** `#1101 <title, first 40 chars, [\/:*?"<>|] removed>` (§5.4). */
 function ticketFolderName_(n, title) {
   const clean = String(title)
     .replace(/[\\\/:*?"<>|]/g, '')

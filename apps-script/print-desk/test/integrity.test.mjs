@@ -48,26 +48,26 @@ function submitAs(h, email, uploads = [], request = {}) {
 test('row identity: the tickets tab is sorted while submit makes the folder; folder and files land on the new ticket', () => {
   const h = fresh();
   makeTicket(h, { email: 'first@example.com' });
-  const before = byTicket(h, 1009).sys_folder_id;
+  const before = byTicket(h, 1101).sys_folder_id;
   beforeDrive(h, (m, u) => m === 'POST' && u.includes('/drive/v3/files?'), () => reverseRows(h, 'tickets'));
   const res = submitAs(h, 'second@example.com');
   assert.equal(res.ok, true, JSON.stringify(res));
-  assert.equal(h.rows('tickets')[0].ticket, 1010, 'the sort happened mid-flow');
-  assert.equal(byTicket(h, 1009).sys_folder_id, before, 'the other ticket is untouched');
-  const t = byTicket(h, 1010);
-  assert.equal(h.drive.view(t.sys_folder_id).name, '#1010 Dishwasher rack clip');
+  assert.equal(h.rows('tickets')[0].ticket, 1102, 'the sort happened mid-flow');
+  assert.equal(byTicket(h, 1101).sys_folder_id, before, 'the other ticket is untouched');
+  const t = byTicket(h, 1102);
+  assert.equal(h.drive.view(t.sys_folder_id).name, '#1102 Dishwasher rack clip');
   assert.equal(t.folder_url, h.drive.view(t.sys_folder_id).webViewLink);
 });
 
 test('row identity: a ticket row deleted mid-flow gets no writes anywhere; ROW_MOVED is logged', () => {
   const h = fresh();
   makeTicket(h, { email: 'first@example.com' });
-  const snapshot = JSON.stringify(byTicket(h, 1009));
+  const snapshot = JSON.stringify(byTicket(h, 1101));
   beforeDrive(h, (m, u) => m === 'POST' && u.includes('/drive/v3/files?'), () => h.sheet('tickets').deleteRows(3, 1));
   assert.equal(submitAs(h, 'second@example.com').ok, true);
   assert.equal(h.rows('tickets').length, 1);
-  assert.equal(JSON.stringify(byTicket(h, 1009)), snapshot);
-  assert.ok(h.rows('log').some((l) => l.code === 'ROW_MOVED' && l.ticket === 1010));
+  assert.equal(JSON.stringify(byTicket(h, 1101)), snapshot);
+  assert.ok(h.rows('log').some((l) => l.code === 'ROW_MOVED' && l.ticket === 1102));
 });
 
 test('row identity: the uploads tab is sorted during a chunk PUT and during attach; each write lands on its own upload', () => {
@@ -101,14 +101,14 @@ test('row identity: setByKey uses a still-valid hint, re-finds a moved row, and 
   makeTicket(h, { email: 'a@example.com' });
   makeTicket(h, { email: 'b@example.com' });
   const write = (n, hint, value) => h.run(`requireTable_('tickets').setByKey('ticket', ${n}, ${hint}, { size: ${JSON.stringify(value)} })`);
-  assert.equal(write(1009, 2, 'one'), 2);
+  assert.equal(write(1101, 2, 'one'), 2);
   reverseRows(h, 'tickets');
-  assert.equal(write(1009, 2, 'two'), 3, 'stale hint: re-found');
-  assert.equal(byTicket(h, 1009).size, 'two');
-  assert.equal(byTicket(h, 1010).size, 'as designed');
+  assert.equal(write(1101, 2, 'two'), 3, 'stale hint: re-found');
+  assert.equal(byTicket(h, 1101).size, 'two');
+  assert.equal(byTicket(h, 1102).size, 'as designed');
   assert.equal(write(1999, 2, 'x'), 0);
-  assert.equal(byTicket(h, 1010).size, 'as designed');
-  assert.equal(write(1010, 2, '=HYPERLINK("x")'), 2);
+  assert.equal(byTicket(h, 1102).size, 'as designed');
+  assert.equal(write(1102, 2, '=HYPERLINK("x")'), 2);
   assert.equal(h.sheet('tickets').getRange(2, 11).getValue(), `'=HYPERLINK("x")`, 'still escaped');
 });
 
@@ -210,7 +210,7 @@ test('one ticket per address per day sees through +tags and Gmail dots (SEC#3); 
   for (const alias of ['pats@gmail.com', 'P.ATS+desk@googlemail.com']) assert.equal(submitAs(h, alias).error?.scope, 'email', alias);
   assert.equal(submitAs(h, 'p.a.t.s@example.net').ok, true, 'dots only fold for gmail');
   // The ticket keeps the address as typed.
-  assert.equal(byTicket(h, 1011).requester_email, 'p.a.t.s@gmail.com');
+  assert.equal(byTicket(h, 1103).requester_email, 'p.a.t.s@gmail.com');
   assert.equal(h.run("addressKey_('a.b+c@googlemail.com')"), 'ab@gmail.com');
 });
 

@@ -26,7 +26,7 @@ test("uploads every file, then submits their ids with the request", async () => 
   const files = [{ role: "model", blob: fakeBlob(5000), name: "a.stl" }, { role: "photo", blob: fakeBlob(300), name: "p.jpg" }];
   const { r } = await run(srv, files);
   assert.equal(r.ok, true);
-  assert.equal(r.data.ticket, 1009);
+  assert.equal(r.data.ticket, 1101);
   const s = srv.calls.find((c) => c.action === "submit").fields;
   assert.deepEqual(s.uploads, files.map((f) => f.uploadId));
   assert.deepEqual(s.request, req);
@@ -132,10 +132,10 @@ test("RATE_LIMITED scope words: email vs day vs unknown", () => {
 const LOC = { href: "https://gnoshcodes.com/desk-x/index.html" };
 
 test("success screen: number, link, copy button, emailed / not emailed, keep private (AC-9)", () => {
-  const data = { ticket: 1009, url: "https://gnoshcodes.com/desk-x/ticket.html#1009.AbCdEfGhIjKlMnOpQrSt_-", emailed: true };
+  const data = { ticket: 1101, url: "https://gnoshcodes.com/desk-x/ticket.html#1101.AbCdEfGhIjKlMnOpQrSt_-", emailed: true };
   const root = sub.renderSuccess(data, "pat@example.com", fakeDoc, LOC);
   const text = root.textContent;
-  assert.match(text, /ticket #1009/);
+  assert.match(text, /ticket #1101/);
   assert.match(text, /emailed this link to pat@example\.com/);
   assert.match(text, /Keep this link private: anyone with it can see your ticket\./);
   assert.equal(root.findAll((n) => n.getAttribute("id") === "ticket-link")[0].value, data.url);
@@ -146,7 +146,7 @@ test("success screen: number, link, copy button, emailed / not emailed, keep pri
 });
 
 test("success screen never links a URL that is not this page's own ticket.html", () => {
-  const f = "#1009.AbCdEfGhIjKlMnOpQrSt_-";
+  const f = "#1101.AbCdEfGhIjKlMnOpQrSt_-";
   for (const url of [
     `http://gnoshcodes.com/desk-x/ticket.html${f}`,
     `https://evil.example/desk-x/ticket.html${f}`,
@@ -167,7 +167,7 @@ test("success screen never links a URL that is not this page's own ticket.html",
 });
 
 test("replayed success names 'the address on your request', not the newly typed email", () => {
-  const data = { ticket: 1009, url: "https://gnoshcodes.com/desk-x/ticket.html#1009.AbCdEfGhIjKlMnOpQrSt_-", emailed: true, replayed: true };
+  const data = { ticket: 1101, url: "https://gnoshcodes.com/desk-x/ticket.html#1101.AbCdEfGhIjKlMnOpQrSt_-", emailed: true, replayed: true };
   const t = sub.renderSuccess(data, "typo@example.com", fakeDoc, LOC).textContent;
   assert.match(t, /emailed this link to the address on your request\./);
   assert.doesNotMatch(t, /typo@example\.com/);
@@ -180,8 +180,8 @@ test("replayed success names 'the address on your request', not the newly typed 
 test("done record round-trips through session storage", () => {
   const m = new Map();
   const st = { setItem: (k, v) => m.set(k, v), getItem: (k) => m.get(k) ?? null };
-  sub.saveDone({ ticket: 1009, url: "https://x/t#1", emailed: false }, "pat@example.com", "s1", st);
-  assert.deepEqual(sub.loadDone(st), { ticket: 1009, url: "https://x/t#1", emailed: false, replayed: false, email: "pat@example.com", session: "s1" });
+  sub.saveDone({ ticket: 1101, url: "https://x/t#1", emailed: false }, "pat@example.com", "s1", st);
+  assert.deepEqual(sub.loadDone(st), { ticket: 1101, url: "https://x/t#1", emailed: false, replayed: false, email: "pat@example.com", session: "s1" });
   m.set(sub.DONE_KEY, "{bad");
   assert.equal(sub.loadDone(st), null);
 });

@@ -12,7 +12,7 @@ People without a Claude account can ask Brian for a free 3D print and follow it 
 gnoshcodes.com, with no account and no password. Brian (and the Lead) run the queue from one Google Sheet.
 
 Example: Brian texts a neighbour the desk address and the PIN. She enters the PIN, asks for "Replacement dishwasher
-rack clip", attaches the STL and two photos, picks "white", and gets ticket #1009 with a private link by email. When
+rack clip", attaches the STL and two photos, picks "white", and gets ticket #1101 with a private link by email. When
 Brian sets the status to `printing` she gets an email; when it is `ready` the page shows a Ready banner with pickup
 notes.
 
@@ -53,7 +53,7 @@ Form
   1 ticket per email address, 100 MB of uploaded bytes (counted as they arrive), 100 replies, 10 replies per ticket.
   Uploads also pause when Brian's Drive has under 2 GB free (text-only requests still work).
 Ticket
-- **AC-9** On submit the person gets the next ticket number (first one #1009, never reused, no gaps from races;
+- **AC-9** On submit the person gets the next ticket number (first one #1101, never reused, no gaps from races;
   the Sheet is the only counter)
   and a private link of the form `.../ticket.html#<number>.<key>` with a 128-bit key. The link is shown on screen
   with a copy button and emailed.
@@ -103,8 +103,8 @@ Private page
 ## Assumptions (made by the architect; reversible unless noted)
 1. Backend is a Google Apps Script web app bound to the "Print Desk inbox" Sheet (ADR 0001). Default direction,
    pending Brian's confirmation.
-2. Ticket numbers start at #1009 to continue the existing numbering. **Decided (2026-12-03): this Sheet is the only
-   ticket counter**; the earlier desk issues no more numbers.
+2. Ticket numbers start at #1101, clear of the Lead's artifact desk (which still issues #1009 and up). **Decided
+   (2026-12-03): this Sheet is the only ticket counter from #1101 on.**
 3. **Decided:** closed tickets' files go to Drive trash 60 days after close (auto-deleted 30 days later); unattached
    staging uploads are deleted permanently after 24 hours. Ticket rows (name, email, thread) are kept 1 year after
    close, then blanked (dated task B10).

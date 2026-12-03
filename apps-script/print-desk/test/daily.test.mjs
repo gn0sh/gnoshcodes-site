@@ -202,7 +202,7 @@ test('attached and ticket-claimed upload rows are never deleted by the 7-day rul
   daily(h);
   daily(h);
   assert.equal(h.rows('uploads').length, 2);
-  assert.ok(h.rows('uploads').every((u) => u.status === 'purged' && u.ticket === 1009));
+  assert.ok(h.rows('uploads').every((u) => u.status === 'purged' && u.ticket === 1101));
 });
 
 // ---------------------------------------------------------------------------------------------- trims
@@ -348,7 +348,7 @@ test('P1 in tick: a sys_folder_id edited to a folder outside the desk root gets 
   h.clock.advanceMinutes(61);
   tick(h);
   const digestsNow = () => h.mail.state.sent.filter((m) => m.subject === 'Print desk digest');
-  assert.ok(digestsNow().at(-1).body.includes("Ticket #1009: 1 file has not moved into its folder"));
+  assert.ok(digestsNow().at(-1).body.includes("Ticket #1101: 1 file has not moved into its folder"));
   // Still stuck for a day: listed once, and the move (with its PARENT_MISMATCH log) is retried at most every 5 h.
   for (let i = 0; i < 24 * 12; i += 1) {
     h.clock.advanceMinutes(5);

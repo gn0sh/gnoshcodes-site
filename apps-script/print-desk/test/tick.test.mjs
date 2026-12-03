@@ -349,7 +349,7 @@ test('S1 #2: the 16th owner mail of the day waits for the next day; the digest t
   tick(h);
   const d = digests(h);
   assert.equal(d.length, 1);
-  assert.ok(d[0].body.includes('> Any news?') && d[0].body.includes('#1010'), 'one digest with both');
+  assert.ok(d[0].body.includes('> Any news?') && d[0].body.includes('#1102'), 'one digest with both');
   assert.equal(h.rows('outbox').filter((o) => o.kind === 'owner_digest').length, 2, 'settled()\'s first digest + this one: no second queued meanwhile');
 });
 

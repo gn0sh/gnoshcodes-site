@@ -29,7 +29,7 @@ const fieldsOf = (res) => (res.ok ? {} : res.error.fields);
 test('link key test vector (§10): value "<n>:<nonce>" first, LINK_SECRET second, first 16 bytes, base64url', () => {
   const h = fresh();
   h.props.api.setProperty('LINK_SECRET', '0123456789abcdef'.repeat(4));
-  assert.equal(h.run("linkKey_(1009, '00112233445566778899aabbccddeeff')"), 'rW9VywiW3c54rn9k9Pv7tQ');
+  assert.equal(h.run("linkKey_(1101, '00112233445566778899aabbccddeeff')"), '_wP3ABVmThDnXL__9KbcVQ');
 });
 
 test('TICKET_PAGE_URL points at the desk folder that exists in this repo', () => {
@@ -40,27 +40,31 @@ test('TICKET_PAGE_URL points at the desk folder that exists in this repo', () =>
   assert.equal(url, `https://gnoshcodes.com/${desks[0]}/ticket.html`);
 });
 
-test('AC-9: first ticket is #1009, then #1010; the URL carries the number and a 22-char key in the fragment', () => {
+test('AC-9: first ticket is #1101, then #1102; the URL carries the number and a 22-char key in the fragment', () => {
   const h = fresh();
   const a = makeTicket(h);
   const b = makeTicket(h, { email: 'sam@example.com' });
-  assert.equal(a.ticket, 1009);
-  assert.equal(b.ticket, 1010);
+  assert.equal(a.ticket, 1101);
+  assert.equal(b.ticket, 1102);
   const page = h.run('TICKET_PAGE_URL');
-  assert.match(a.url, new RegExp(`^${page.replace(/[.]/g, '\\.')}#1009\\.[A-Za-z0-9_-]{22}$`));
+  assert.match(a.url, new RegExp(`^${page.replace(/[.]/g, '\\.')}#1101\\.[A-Za-z0-9_-]{22}$`));
   const nonce = h.rows('tickets')[0].sys_link_nonce;
   assert.match(nonce, /^[0-9a-f]{32}$/);
-  assert.equal(a.key, h.run(`linkKey_(1009, '${nonce}')`));
-  assert.equal(h.props.api.getProperty('NEXT_TICKET'), '1011');
+  assert.equal(a.key, h.run(`linkKey_(1101, '${nonce}')`));
+  assert.equal(h.props.api.getProperty('NEXT_TICKET'), '1103');
 });
 
 test('the counter never reuses a number: a higher existing row or a higher NEXT_TICKET wins', () => {
+  const low = fresh();
+  low.apiAppend('tickets', { ticket: 1050, status: 'done', title: 'an artifact-desk number typed in by hand' });
+  assert.equal(makeTicket(low).ticket, 1101, 'a lower row never pulls the counter below NEXT_TICKET');
+
   const h = fresh();
-  h.apiAppend('tickets', { ticket: 1050, status: 'done', title: 'typed in by hand' });
-  assert.equal(makeTicket(h).ticket, 1051);
-  assert.equal(h.props.api.getProperty('NEXT_TICKET'), '1052');
-  h.props.api.setProperty('NEXT_TICKET', '1200');
-  assert.equal(makeTicket(h, { email: 'sam@example.com' }).ticket, 1200);
+  h.apiAppend('tickets', { ticket: 1150, status: 'done', title: 'typed in by hand' });
+  assert.equal(makeTicket(h).ticket, 1151);
+  assert.equal(h.props.api.getProperty('NEXT_TICKET'), '1152');
+  h.props.api.setProperty('NEXT_TICKET', '1300');
+  assert.equal(makeTicket(h, { email: 'sam@example.com' }).ticket, 1300);
 });
 
 test('the ticket row: status new, signed email, session id, plain-text need_by, all cells as typed', () => {
@@ -69,7 +73,7 @@ test('the ticket row: status new, signed email, session id, plain-text need_by, 
   const res = submit(h, session, { colors: ['white', 'blue'], needBy: '2026-12-20', quantity: 3 });
   assert.equal(res.ok, true);
   const row = h.rows('tickets')[0];
-  assert.equal(row.ticket, 1009);
+  assert.equal(row.ticket, 1101);
   assert.equal(row.status, 'new');
   assert.equal(row.sys_status_notified, 'new');
   assert.equal(row.kind, 'new print');
@@ -78,8 +82,8 @@ test('the ticket row: status new, signed email, session id, plain-text need_by, 
   assert.equal(row.quantity, 3);
   assert.equal(row.sys_session_id, sid);
   assert.ok(row.created_at instanceof Date || Object.prototype.toString.call(row.created_at) === '[object Date]');
-  assert.equal(row.sys_email_sig, h.run(`sig_(['email', 1009, 'pat@example.com'])`));
-  assert.equal(h.run('recipientVerified_(loadTicket_(1009))'), true);
+  assert.equal(row.sys_email_sig, h.run(`sig_(['email', 1101, 'pat@example.com'])`));
+  assert.equal(h.run('recipientVerified_(loadTicket_(1101))'), true);
 });
 
 test('replay: the same session again returns the same ticket and URL, writes nothing, sends nothing more', () => {
@@ -94,7 +98,7 @@ test('replay: the same session again returns the same ticket and URL, writes not
   assert.equal(JSON.stringify(h.ss.snapshot()), before);
   assert.equal(h.mail.state.sent.length, 1);
   // Even a different body: the session's ticket is the answer.
-  assert.equal(submit(h, session, { title: 'Something else', email: 'x@example.com' }).data.ticket, 1009);
+  assert.equal(submit(h, session, { title: 'Something else', email: 'x@example.com' }).data.ticket, 1101);
 });
 
 test('AC-7: honeypot and the 15-second server-side fill time give BOT_CHECK', () => {
@@ -226,7 +230,7 @@ test('a model upload satisfies "new print"; uploads are claimed, the folder is m
   assert.equal(res.ok, true);
   const row = h.rows('tickets')[0];
   for (const u of h.rows('uploads')) {
-    assert.equal(u.ticket, 1009);
+    assert.equal(u.ticket, 1101);
     assert.equal(u.status, 'attached', 'moved into the ticket folder and renamed (B4)');
     assert.deepEqual(h.drive.view(u.drive_file_id).parents, [row.sys_folder_id]);
   }
@@ -236,7 +240,7 @@ test('a model upload satisfies "new print"; uploads are claimed, the folder is m
   );
   assert.equal(row.files, 'model: clip.stl (1.2 MB); photos: 1');
   const folder = h.drive.view(row.sys_folder_id);
-  assert.equal(folder.name, '#1009 Rack clip v2');
+  assert.equal(folder.name, '#1101 Rack clip v2');
   assert.deepEqual(folder.parents, [h.props.api.getProperty('ROOT_FOLDER_ID')]);
   assert.equal(row.folder_url, folder.webViewLink);
 });
@@ -248,13 +252,13 @@ test('a Drive failure after the row is written still returns the ticket; the fol
   const res = submit(h, session);
   assert.equal(res.ok, true);
   assert.equal(h.rows('tickets')[0].sys_folder_id, '');
-  assert.ok(h.rows('log').some((r) => r.code === 'FOLDER_FAILED' && r.ticket === 1009));
+  assert.ok(h.rows('log').some((r) => r.code === 'FOLDER_FAILED' && r.ticket === 1101));
 });
 
 test('AC-8: the daily ticket cap gives RATE_LIMITED{scope:"day"}', () => {
   const h = fresh();
   setDayCounters(h, { tickets: 14 });
-  assert.equal(makeTicket(h).ticket, 1009);
+  assert.equal(makeTicket(h).ticket, 1101);
   const { session } = readySession(h);
   const res = submit(h, session, { email: 'sam@example.com' });
   assert.deepEqual(res.error, { scope: 'day', code: 'RATE_LIMITED', message: res.error.message });
@@ -279,7 +283,7 @@ test('lock busy: BUSY and nothing written', () => {
   assert.equal(submit(h, session).error.code, 'BUSY');
   h.lock.state.forceBusy = false;
   assert.equal(h.rows('tickets').length, 0);
-  assert.equal(submit(h, session).data.ticket, 1009);
+  assert.equal(submit(h, session).data.ticket, 1101);
 });
 
 test('AC-13 created email: subject "Print desk #<n>", fixed template with the link, no requester text', () => {
@@ -295,17 +299,17 @@ test('AC-13 created email: subject "Print desk #<n>", fixed template with the li
   assert.equal(h.mail.state.sent.length, 1);
   const m = h.mail.state.sent[0];
   assert.equal(m.to, 'pat@example.com');
-  assert.equal(m.subject, 'Print desk #1009');
+  assert.equal(m.subject, 'Print desk #1101');
   assert.equal(m.name, 'gnoshcodes print desk');
   assert.equal(m.replyTo, OWNER_EMAIL);
   assert.equal(m.htmlBody, null);
   assert.equal(m.lockHeld, false, 'sent after the lock is released');
   assert.ok(m.body.includes(res.data.url));
   for (const text of ['Click', 'evil', 'Bank', 'Visit', 'urgent', 'Totally']) assert.ok(!m.body.includes(text), text);
-  assert.match(m.body, /^Your print request is ticket #1009\./);
+  assert.match(m.body, /^Your print request is ticket #1101\./);
   assert.match(m.body, /Keep this link private: anyone with it can see your ticket\.\ngnoshcodes doesn't charge for 3D prints\.$/);
   const out = h.rows('outbox')[0];
-  assert.deepEqual([out.kind, out.ticket, out.status, out.to], ['created', 1009, 'sent', 'pat@example.com']);
+  assert.deepEqual([out.kind, out.ticket, out.status, out.to], ['created', 1101, 'sent', 'pat@example.com']);
 });
 
 test('emailed:false when the quota is at the reserve or MailApp throws; the row stays queued', () => {
@@ -339,7 +343,7 @@ test('recipient check: an email address edited in the Sheet gets nothing (EMAIL_
   // A blank signature is the same.
   h.apiWrite('tickets', ticketRow(h, ticket), 'requester_email', 'pat@example.com');
   h.apiWrite('tickets', ticketRow(h, ticket), 'sys_email_sig', '');
-  assert.equal(h.run('recipientVerified_(loadTicket_(1009))'), false);
+  assert.equal(h.run('recipientVerified_(loadTicket_(1101))'), false);
 });
 
 test('formula-looking requester text reaches no cell unescaped and reads back exactly', () => {
@@ -348,14 +352,14 @@ test('formula-looking requester text reaches no cell unescaped and reads back ex
   const tricky = { title: '=HYPERLINK("https://evil.example","x")', name: '+Pat', notes: '-1+1', colorNote: '@me', size: "'quoted" };
   assert.equal(submit(h, session, tricky).ok, true);
   assert.deepEqual(h.ss.unsafeWrites(), []);
-  const rec = JSON.parse(h.run('JSON.stringify(loadTicket_(1009))'));
+  const rec = JSON.parse(h.run('JSON.stringify(loadTicket_(1101))'));
   assert.equal(rec.title, tricky.title);
   assert.equal(rec.requester_name, tricky.name);
   assert.equal(rec.notes, tricky.notes);
   assert.equal(rec.color_note, tricky.colorNote);
   assert.equal(rec.size, tricky.size);
   const folder = h.drive.view(rec.sys_folder_id);
-  assert.equal(folder.name, '#1009 =HYPERLINK(httpsevil.example,x)');
+  assert.equal(folder.name, '#1101 =HYPERLINK(httpsevil.example,x)');
 });
 
 test('malformed submit bodies are BAD_REQUEST', () => {

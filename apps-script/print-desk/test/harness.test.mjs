@@ -218,7 +218,7 @@ test('uiEdit fires installable on-edit triggers; apiWrite (Lead-style) does not 
   h.uiEdit('messages', 2, 'author', 'desk');
   assert.deepEqual(JSON.parse(h.run('JSON.stringify(edits)')), ['B2=desk']);
   assert.equal(s.getRange(2, 2).getValue(), 'desk');
-  const row = h.apiAppend('messages', { ticket: 1009, author: 'note', body: 'hi' });
+  const row = h.apiAppend('messages', { ticket: 1101, author: 'note', body: 'hi' });
   assert.equal(row, 3);
   assert.equal(h.run('edits.length'), 1);
 });

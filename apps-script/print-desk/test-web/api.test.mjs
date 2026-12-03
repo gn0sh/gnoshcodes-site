@@ -52,7 +52,7 @@ test("BUSY: retried once after 2 s, then returned", async () => {
   assert.equal(res.error.code, "BUSY");
   assert.equal(f.calls.length, 2);
   assert.deepEqual(s.waits, [2000]);
-  const f2 = fakeFetch([err("BUSY"), { ok: true, data: { ticket: 1009 } }]);
+  const f2 = fakeFetch([err("BUSY"), { ok: true, data: { ticket: 1101 } }]);
   assert.equal((await api.call("gate.unlock", {}, { url: URL_, fetch: f2, sleep: noSleep() })).ok, true);
 });
 

@@ -409,9 +409,9 @@ test('submit attaches: files moved from _staging into the ticket folder and rena
   const folder = h.rows('tickets')[0].sys_folder_id;
   const staging = h.props.api.getProperty('STAGING_FOLDER_ID');
   assert.deepEqual(ids.map((id) => row(h, id).status), ['complete', 'attached', 'attached']);
-  assert.ok(h.rows('log').some((l) => l.code === 'ATTACH_FAILED' && l.ticket === 1009));
+  assert.ok(h.rows('log').some((l) => l.code === 'ATTACH_FAILED' && l.ticket === 1101));
   // tick (B7, §11 step 4) retries rows with a ticket and status complete.
-  assert.equal(h.run(`attachUploads_(1009, ${JSON.stringify(folder)})`), true);
+  assert.equal(h.run(`attachUploads_(1101, ${JSON.stringify(folder)})`), true);
   assert.deepEqual(ids.map((id) => row(h, id).status), ['attached', 'attached', 'attached']);
   const files = ids.map((id) => h.drive.view(row(h, id).drive_file_id));
   assert.deepEqual(files.map((f) => f.name), ['photo 1.jpg', 'model - Clip v2.stl', 'photo 2.jpg']);

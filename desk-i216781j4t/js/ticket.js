@@ -22,7 +22,7 @@ export const STATUS_LABELS = {
 
 export const NOT_FOUND_TEXT = "We couldn't find that ticket. Check the link.";
 
-// "#1009.<key>" (or without the #) → { ticket, key }, or null. No call is made when this is null.
+// "#1101.<key>" (or without the #) → { ticket, key }, or null. No call is made when this is null.
 export function parseFragment(hash) {
   let h = typeof hash === "string" ? hash : "";
   if (h.startsWith("#")) h = h.slice(1);
