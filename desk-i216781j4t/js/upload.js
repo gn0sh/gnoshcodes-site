@@ -113,6 +113,9 @@ export async function uploadFile(opts) {
         restart = true;
         break;
       }
+      // The day's upload bytes are used up (§6.1, §8.1.1): the server has failed this upload. Stop for today: no
+      // resume point (a resume would be refused) and no restart from upload.start.
+      if (code === "RATE_LIMITED") return { ok: false, error: res.error, dayLimited: true };
       return { ok: false, error: res.error, resume: { uploadId, offset, chunkSize } };
     }
     if (!restart) return { ok: true, uploadId };
