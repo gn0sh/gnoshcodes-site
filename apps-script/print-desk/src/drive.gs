@@ -190,6 +190,34 @@ function driveTrashFile_(id) {
   if (r.code !== 200 && r.code !== 404) throw driveFailure_('trash', r.code);
 }
 
+/**
+ * Every non-trashed child of a folder, from Drive's own listing (P2 in §8.1.1): [{id, createdTime}], all pages.
+ * Under drive.file Drive lists only files this app made. Throws a DriveError on failure.
+ */
+function driveListChildren_(folderId) {
+  const out = [];
+  let pageToken = null;
+  for (let page = 0; page < 50; page += 1) {
+    const r = driveRequest_(
+      'get',
+      DRIVE_FILES_URL +
+        driveQuery_({
+          q: "'" + String(folderId).replace(/['\\]/g, '') + "' in parents and trashed = false",
+          fields: 'nextPageToken,files(id,createdTime)',
+          pageSize: 1000,
+          pageToken: pageToken,
+        }),
+    );
+    if (r.code !== 200 || !r.body || !Array.isArray(r.body.files)) throw driveFailure_('list', r.code);
+    r.body.files.forEach(function (f) {
+      if (f && typeof f.id === 'string') out.push({ id: f.id, createdTime: f.createdTime || '' });
+    });
+    pageToken = r.body.nextPageToken || null;
+    if (!pageToken) return out;
+  }
+  return out;
+}
+
 /** The permissions list of a file or folder (`daily` sharing check, §11). Throws a DriveError on failure. */
 function driveListPermissions_(id) {
   const r = driveRequest_(

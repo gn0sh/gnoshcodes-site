@@ -219,7 +219,8 @@ function tickMessages_(deadline) {
 
 /**
  * §11 step 4 (§8.1 step 3): uploads claimed by a ticket but still in `_staging` (status `complete`). If the ticket's
- * folder was never made (Drive failed at submit), it is made now. A ticket whose move fails waits an hour.
+ * folder was never made (Drive failed at submit), it is made now; a folder id read from the Sheet must pass P1 first
+ * (§8.1.1). A ticket whose move fails, or whose folder fails P1, waits an hour.
  */
 function tickAttachRetries_(deadline) {
   const u = openTable_('uploads');
@@ -248,8 +249,12 @@ function tickAttachRetries_(deadline) {
         folderId = folder.id;
         t.setByKey('ticket', n, ticket._row, { sys_folder_id: folder.id, folder_url: folder.webViewLink || '' });
         logEvent_({ level: 'info', action: 'attach', ticket: n, code: 'FOLDER_CREATED' });
+      } else if (ticketFolderCheck_(folderId) !== 'ok') {
+        // P1 (§8.1.1): an id read from the Sheet must be a live folder inside the desk's root; no move otherwise.
+        logEvent_({ level: 'warn', action: 'attach', ticket: n, code: 'PARENT_MISMATCH', detail: 'ticket folder' });
+        folderId = '';
       }
-      ok = attachUploads_(n, folderId);
+      ok = folderId ? attachUploads_(n, folderId) : false;
     } catch (err) {
       logEvent_({ level: 'error', action: 'attach', ticket: n, code: 'FOLDER_FAILED', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
     }

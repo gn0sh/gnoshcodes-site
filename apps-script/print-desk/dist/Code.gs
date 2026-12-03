@@ -52,6 +52,7 @@ const LIMITS = {
   outboxKeepDays: 90,
   storagePauseBytes: 2 * 1024 * 1024 * 1024, // pause uploads below 2 GB free (§11, finding 4)
   storageResumeBytes: 2.5 * 1024 * 1024 * 1024, // and clear the pause at 2.5 GB free
+  uploadRowKeepDays: 7, // unattached purged upload rows are deleted after 7 days (I-START, §8.1.1)
   retentionWarnDays: 300, // B10 (1-year blanking) must be live before a ticket is 365 days closed (§11.1)
   attachRetryBackoffS: 60 * 60, // a ticket whose file move failed is retried at most hourly
 };
@@ -285,14 +286,338 @@ function reportInternal_(action, ref, err) {
   logEvent_({ level: 'error', action: action, code: 'INTERNAL', detail: 'ref ' + ref + ' ' + name });
 }
 
+// ---- src/daily.gs ----
+/**
+ * `daily`, 03:00 America/Chicago (§11, §11.1; S1 findings 4 and 10). Each step is independent: one failing is logged
+ * and the next still runs; the whole run stops starting new work after 4 minutes.
+ * 1. Purge: closed tickets' Drive folders go to the trash 60 days after close (trash, not delete: the folder may hold
+ *    Brian's own files), after the parent check P1 (§8.1.1). Their upload rows become `purged`.
+ * 2. Staging sweep P2 (§8.1.1): files in `_staging` created 24+ h ago are hard-deleted, the ids coming from Drive's
+ *    own listing, never from the Sheet (DELETE skips the trash, so they never sit in Brian's quota); stale rows →
+ *    `purged`; orphan UPLOAD_URI_* keys dropped; unattached `purged` rows older than 7 days deleted.
+ * 3. Trim `log` to the newest 5,000 rows and `outbox` to the last 90 days.
+ * 4. Sharing: the "Print Desk files" folder must be shared with the owner only, else log SHARING + owner email.
+ * 5. Storage: below 2 GB free, pause uploads (UPLOADS_PAUSED) and email the owner once; clear at 2.5 GB.
+ * 6. Retention reminder for task B10 (1-year blanking, §11.1), which isn't built yet: a warning in `log` once a
+ *    closed ticket is 300 days closed, so the dated task can't be missed. When B10 lands it replaces this step.
+ */
+
+const DAILY_STEPS_ = [
+  ['purge', dailyPurgeClosed_],
+  ['staging', dailyPurgeStaging_],
+  ['trim', dailyTrim_],
+  ['sharing', dailySharingCheck_],
+  ['storage', dailyStorageCheck_],
+  ['retention', dailyRetentionReminder_],
+];
+
+function daily() {
+  const deadline = Date.now() + LIMITS.jobBudgetMs;
+  runSteps_('daily', DAILY_STEPS_, deadline);
+}
+
+// ---------------------------------------------------------------------------------------------- 1. purge
+
+function dailyPurgeClosed_(deadline) {
+  const t = openTable_('tickets');
+  if (!t) return;
+  const cutoff = Date.now() - LIMITS.purgeAfterDays * DAY_MS_;
+  t.readRecords().forEach(function (rec) {
+    if (timeUp_(deadline)) return;
+    const n = Number(rec.ticket);
+    if (!Number.isInteger(n) || n < 1 || String(rec.ticket).trim() === '') return;
+    const s = normalizeStatus_(rec.status);
+    if (s !== 'done' && s !== 'cancelled') return;
+    if (String(rec.sys_files_purged_at) !== '') return;
+    const closedAt = cellDate_(rec.sys_closed_at);
+    if (!closedAt || closedAt.getTime() > cutoff) return;
+    try {
+      const folderId = String(rec.sys_folder_id);
+      if (folderId) {
+        const check = ticketFolderCheck_(folderId);
+        if (check === 'mismatch') {
+          logEvent_({ level: 'warn', action: 'daily', ticket: n, code: 'PARENT_MISMATCH', detail: 'purge' });
+          return;
+        }
+        if (check === 'ok') driveTrashFile_(folderId);
+      }
+      purgeTicketUploads_(n);
+    } catch (err) {
+      logEvent_({ level: 'error', action: 'daily', ticket: n, code: 'PURGE_FAILED', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
+      return;
+    }
+    if (t.setByKey('ticket', n, rec._row, { sys_files_purged_at: new Date() })) {
+      logEvent_({ level: 'info', action: 'daily', ticket: n, code: 'PURGED' });
+    }
+  });
+}
+
+/**
+ * A purged ticket's upload rows become `purged` and lose any URI property. Nothing is deleted by a Sheet id: a file
+ * that never left `_staging` is removed by the staging sweep (P2) from Drive's listing, once its row is no longer
+ * `complete` with a ticket.
+ */
+function purgeTicketUploads_(n) {
+  const u = openTable_('uploads');
+  if (!u) return;
+  u.readRecords().forEach(function (rec) {
+    if (String(rec.ticket) === '' || Number(rec.ticket) !== n) return;
+    if (String(rec.status) === 'purged') return;
+    scriptProps_().deleteProperty(PROP.UPLOAD_URI_PREFIX + String(rec.upload_id));
+    u.setByKey('upload_id', String(rec.upload_id), rec._row, { status: 'purged' });
+  });
+}
+
+// ---------------------------------------------------------------------------------------------- 2. staging (P2)
+
+function dailyPurgeStaging_(deadline) {
+  // Property keys first, then the rows: upload.start writes its row before its property, so every key listed here
+  // finds its row in the read below (no live upload is mistaken for an orphan).
+  const keys = scriptProps_()
+    .getKeys()
+    .filter(function (k) {
+      return k.indexOf(PROP.UPLOAD_URI_PREFIX) === 0;
+    });
+  const u = openTable_('uploads');
+  if (!u) return;
+  const now = Date.now();
+  const records = u.readRecords();
+
+  // Files: from Drive's listing of _staging. Keep a file whose row is claimed by a ticket and still waiting to move.
+  const stagingId = getProp_(PROP.STAGING_FOLDER_ID);
+  if (stagingId) {
+    const claimed = {};
+    records.forEach(function (rec) {
+      if (String(rec.status) === 'complete' && String(rec.ticket) !== '' && String(rec.drive_file_id)) claimed[String(rec.drive_file_id)] = true;
+    });
+    let deleted = 0;
+    try {
+      driveListChildren_(stagingId).forEach(function (f) {
+        if (timeUp_(deadline)) return;
+        const made = f.createdTime ? new Date(f.createdTime).getTime() : NaN;
+        if (!Number.isFinite(made) || now - made < STAGING_MAX_AGE_MS || claimed[f.id]) return;
+        try {
+          driveDeleteFile_(f.id);
+          deleted += 1;
+        } catch (err) {
+          logEvent_({ level: 'error', action: 'daily', code: 'STAGING_DELETE', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
+        }
+      });
+    } catch (err) {
+      logEvent_({ level: 'error', action: 'daily', code: 'STAGING_LIST', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
+    }
+    if (deleted) logEvent_({ level: 'info', action: 'daily', code: 'STAGING_DELETED', detail: String(deleted) });
+  }
+
+  // Rows: stale unattached rows -> purged (URI property dropped).
+  records.forEach(function (rec) {
+    if (timeUp_(deadline)) return;
+    if (!isStaleStagingUpload_(rec, now)) return;
+    purgeStagingUpload_(u, rec);
+    rec.status = 'purged';
+  });
+
+  // Orphan session URIs: the key's row is missing or no longer open (old open rows were just purged above).
+  const byId = {};
+  records.forEach(function (rec) {
+    byId[String(rec.upload_id)] = rec;
+  });
+  let dropped = 0;
+  keys.forEach(function (k) {
+    const rec = byId[k.slice(PROP.UPLOAD_URI_PREFIX.length)];
+    if (rec && String(rec.status) === 'open') return;
+    scriptProps_().deleteProperty(k);
+    dropped += 1;
+  });
+  if (dropped) logEvent_({ level: 'info', action: 'daily', code: 'UPLOAD_URI_DROPPED', detail: String(dropped) });
+
+  // I-START: unattached `purged` rows go after 7 days, each re-found by its upload_id.
+  if (timeUp_(deadline)) return;
+  const drop = records.filter(function (rec) {
+    const at = cellDate_(rec.created_at);
+    return String(rec.status) === 'purged' && String(rec.ticket) === '' && at && now - at.getTime() >= LIMITS.uploadRowKeepDays * DAY_MS_;
+  });
+  deleteRowsChecked_(
+    u,
+    'upload_id',
+    drop.map(function (rec) {
+      return { row: rec._row, key: String(rec.upload_id) };
+    }),
+    function (v) {
+      return String(v);
+    },
+  );
+}
+
+/**
+ * P1 (§8.1.1) for a ticket folder id read from the Sheet: 'ok' = a live folder directly inside ROOT_FOLDER_ID that
+ * is neither the root nor `_staging`; 'gone' = Drive no longer has it or it is already in the trash; 'mismatch' =
+ * anything else (no Drive write may target it). Throws a DriveError if Drive can't answer.
+ */
+function ticketFolderCheck_(id) {
+  const rootId = getProp_(PROP.ROOT_FOLDER_ID);
+  const stagingId = getProp_(PROP.STAGING_FOLDER_ID);
+  if (!id || !rootId || id === rootId || id === stagingId) return 'mismatch';
+  const f = driveGetFile_(id, 'id,mimeType,trashed,parents');
+  if (!f) return 'gone';
+  if (f.mimeType !== DRIVE_FOLDER_MIME || (f.parents || []).indexOf(rootId) < 0) return 'mismatch';
+  return f.trashed ? 'gone' : 'ok';
+}
+
+// ---------------------------------------------------------------------------------------------- 3. trim
+
+function dailyTrim_(deadline) {
+  const log = openTable_('log');
+  if (log) {
+    const at = log.readColumn('at');
+    if (at.length > LIMITS.logKeepRows) {
+      const rows = at.map(function (v, i) {
+        const d = cellDate_(v);
+        return { row: i + 2, t: d ? d.getTime() : 0, key: d ? d.getTime() : String(v) };
+      });
+      // Newest first (ties: lower in the Sheet = newer); everything past the newest 5,000 goes.
+      rows.sort(function (a, b) {
+        return b.t - a.t || b.row - a.row;
+      });
+      const drop = rows.slice(LIMITS.logKeepRows);
+      deleteRowsChecked_(log, 'at', drop, function (v) {
+        const d = cellDate_(v);
+        return d ? d.getTime() : String(v);
+      });
+    }
+  }
+  if (timeUp_(deadline)) return;
+  const outbox = openTable_('outbox');
+  if (outbox) {
+    const cutoff = Date.now() - LIMITS.outboxKeepDays * DAY_MS_;
+    const drop = [];
+    outbox.readRecords().forEach(function (rec) {
+      const d = cellDate_(rec.created_at);
+      if (d && d.getTime() < cutoff) drop.push({ row: rec._row, key: String(rec.id) });
+    });
+    deleteRowsChecked_(outbox, 'id', drop, function (v) {
+      return String(v);
+    });
+  }
+}
+
+/**
+ * Deletes rows bottom-up in contiguous runs. Before each run its key cells are read again and must still be the
+ * keys that were chosen (§14 row identity: a sort or insert in between makes the run skip, logged ROW_MOVED).
+ * Returns the number of rows deleted.
+ */
+function deleteRowsChecked_(t, keyHeader, items, keyOf) {
+  if (!items.length) return 0;
+  const list = items.slice().sort(function (a, b) {
+    return b.row - a.row;
+  });
+  const col = t.cols[keyHeader];
+  let deleted = 0;
+  let i = 0;
+  while (i < list.length) {
+    let j = i;
+    while (j + 1 < list.length && list[j + 1].row === list[j].row - 1) j += 1;
+    const start = list[j].row;
+    const count = j - i + 1;
+    const cells = t.sheet.getRange(start, col, count, 1).getValues();
+    let same = true;
+    for (let k = 0; k < count; k += 1) {
+      if (keyOf(unescapeCell_(cells[k][0])) !== list[j - k].key) same = false;
+    }
+    if (same) {
+      deleteRowsSafely_(t.sheet, start, count);
+      deleted += count;
+    } else {
+      logEvent_({ level: 'warn', action: 'daily', code: 'ROW_MOVED', detail: t.name + ': trim run skipped' });
+    }
+    i = j + 1;
+  }
+  if (deleted) logEvent_({ level: 'info', action: 'daily', code: 'TRIMMED', detail: t.name + ' ' + deleted });
+  return deleted;
+}
+
+/** Sheets refuses to delete every non-frozen row: when a run reaches the last row from row 2, keep one blank row. */
+function deleteRowsSafely_(sheet, start, count) {
+  if (start <= 2 && start + count - 1 >= sheet.getMaxRows()) {
+    if (count > 1) sheet.deleteRows(start, count - 1);
+    sheet.getRange(start, 1, 1, Math.max(sheet.getLastColumn(), 1)).clearContent();
+    return;
+  }
+  sheet.deleteRows(start, count);
+}
+
+// ---------------------------------------------------------------------------------------------- 4. sharing
+
+function dailySharingCheck_() {
+  const rootId = getProp_(PROP.ROOT_FOLDER_ID);
+  if (!rootId) return;
+  let perms;
+  try {
+    perms = driveListPermissions_(rootId);
+  } catch (err) {
+    logEvent_({ level: 'warn', action: 'daily', code: 'SHARING_UNCHECKED', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
+    return;
+  }
+  const owner = String(getProp_(PROP.OWNER_EMAIL) || '').trim().toLowerCase();
+  const others = perms.filter(function (p) {
+    const mine = p.role === 'owner' && p.type === 'user' && (!owner || String(p.emailAddress || '').trim().toLowerCase() === owner);
+    return !mine;
+  });
+  if (!others.length) return;
+  logEvent_({ level: 'error', action: 'daily', code: 'SHARING', detail: others.length + ' extra permission(s)' });
+  trySendOutboxRow_(queueMail_('sharing', '', ''));
+}
+
+// ---------------------------------------------------------------------------------------------- 5. storage
+
+function dailyStorageCheck_() {
+  let q;
+  try {
+    q = driveStorageQuota_();
+  } catch (err) {
+    logEvent_({ level: 'warn', action: 'daily', code: 'STORAGE_UNKNOWN', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
+    return;
+  }
+  if (q.limit === null || q.usage === null) {
+    logEvent_({ level: 'info', action: 'daily', code: 'STORAGE_UNKNOWN', detail: 'no limit reported' });
+    return;
+  }
+  const free = q.limit - q.usage;
+  logEvent_({ level: 'info', action: 'daily', code: 'STORAGE', detail: 'free MB ' + Math.floor(free / 1048576) });
+  const paused = uploadsPaused_();
+  if (free < LIMITS.storagePauseBytes) {
+    if (paused) return;
+    setProp_(PROP.UPLOADS_PAUSED, 'low-storage');
+    logEvent_({ level: 'warn', action: 'daily', code: 'UPLOADS_PAUSED' });
+    trySendOutboxRow_(queueMail_('storage_low', '', ''));
+  } else if (free >= LIMITS.storageResumeBytes && paused) {
+    scriptProps_().deleteProperty(PROP.UPLOADS_PAUSED);
+    logEvent_({ level: 'info', action: 'daily', code: 'UPLOADS_RESUMED' });
+  }
+}
+
+// ---------------------------------------------------------------------------------------------- 6. B10 reminder
+
+function dailyRetentionReminder_() {
+  const t = openTable_('tickets', ['ticket', 'status', 'sys_closed_at']);
+  if (!t) return;
+  const cutoff = Date.now() - LIMITS.retentionWarnDays * DAY_MS_;
+  const due = t.readRecords().filter(function (rec) {
+    const s = normalizeStatus_(rec.status);
+    const at = cellDate_(rec.sys_closed_at);
+    return (s === 'done' || s === 'cancelled') && at && at.getTime() <= cutoff;
+  }).length;
+  if (due) logEvent_({ level: 'warn', action: 'daily', code: 'RETENTION_B10_DUE', detail: due + ' ticket(s) closed 300+ days' });
+}
+
 // ---- src/digest.gs ----
 /**
  * Owner digest (§9 `owner_digest`, §11 step 5; S1 findings 1 and 2): at most one an hour, only when there is something
  * new, and never when OWNER_DIGEST is `off`. Like every email it is rendered at send time from the Sheet, so a digest
  * held back by the owner-mail budget simply reports more when it goes out.
  * It reports: new tickets (number, kind, title, folder link), requester replies (300-character excerpts), desk
- * text held back (unsigned, edited since signing, or too long), drafts the Lead wrote, `EMAIL_SIG` failures and the
- * number of PIN-gate locks since the last digest. Requester text is quoted and labelled "from the requester". No
+ * text held back (unsigned, edited since signing, or too long), drafts the Lead wrote, `EMAIL_SIG` failures,
+ * `PARENT_MISMATCH` skips (P1, §8.1.1) and the number of PIN-gate locks since the last digest. Requester text is quoted and labelled "from the requester". No
  * link keys.
  * "Since the last digest" comes from Sheet cells (sys_owner_notified_at, sys_emailed_at), times (drafts' created_at,
  * log rows after LAST_DIGEST_AT), and for held text, DIGEST_SEEN: {key: fingerprint} of everything held at the last
@@ -348,7 +673,7 @@ function collectDigest_() {
   if (!tickets || !messages) return null;
   const since = Number(getProp_(PROP.LAST_DIGEST_AT) || 0);
   const max = LIMITS.digestItemsMax;
-  const d = { newTickets: [], moreTickets: 0, replies: [], moreReplies: 0, held: [], seen: {}, drafts: {}, draftCount: 0, sigFails: [], locks: 0 };
+  const d = { newTickets: [], moreTickets: 0, replies: [], moreReplies: 0, held: [], seen: {}, drafts: {}, draftCount: 0, sigFails: [], locks: 0, mismatches: [] };
   let seenBefore = {};
   try {
     seenBefore = JSON.parse(getProp_(PROP.DIGEST_SEEN) || '{}') || {};
@@ -415,10 +740,11 @@ function collectDigest_() {
       if (!when || when.getTime() <= since) continue;
       if (code[i] === 'GATE_LOCK') d.locks += 1;
       else if (code[i] === 'EMAIL_SIG' && d.sigFails.indexOf(Number(ticket[i])) < 0 && ticket[i] !== '') d.sigFails.push(Number(ticket[i]));
+      else if (code[i] === 'PARENT_MISMATCH' && d.mismatches.indexOf(Number(ticket[i])) < 0 && ticket[i] !== '') d.mismatches.push(Number(ticket[i]));
     }
   }
 
-  d.hasNews = !!(d.newTickets.length || d.replies.length || d.held.length || d.draftCount || d.sigFails.length || d.locks);
+  d.hasNews = !!(d.newTickets.length || d.replies.length || d.held.length || d.draftCount || d.sigFails.length || d.locks || d.mismatches.length);
   return d;
 }
 
@@ -482,6 +808,10 @@ function digestBody_(d) {
     lines.push("Ticket #" + n + "'s email was changed in the Sheet; nothing was sent.");
   });
   if (d.sigFails.length) lines.push('');
+  d.mismatches.forEach(function (n) {
+    lines.push('Ticket #' + n + ": a Drive id in the Sheet points outside the desk's folders, so its files were not moved or trashed.");
+  });
+  if (d.mismatches.length) lines.push('Check its sys_folder_id and the uploads rows; the app never writes to a Drive id it did not make there.', '');
   if (d.locks) {
     lines.push('The PIN gate locked ' + d.locks + (d.locks === 1 ? ' time' : ' times') + ' since the last digest.', '');
   }
@@ -702,6 +1032,34 @@ function driveTrashFile_(id) {
     trashed: true,
   });
   if (r.code !== 200 && r.code !== 404) throw driveFailure_('trash', r.code);
+}
+
+/**
+ * Every non-trashed child of a folder, from Drive's own listing (P2 in §8.1.1): [{id, createdTime}], all pages.
+ * Under drive.file Drive lists only files this app made. Throws a DriveError on failure.
+ */
+function driveListChildren_(folderId) {
+  const out = [];
+  let pageToken = null;
+  for (let page = 0; page < 50; page += 1) {
+    const r = driveRequest_(
+      'get',
+      DRIVE_FILES_URL +
+        driveQuery_({
+          q: "'" + String(folderId).replace(/['\\]/g, '') + "' in parents and trashed = false",
+          fields: 'nextPageToken,files(id,createdTime)',
+          pageSize: 1000,
+          pageToken: pageToken,
+        }),
+    );
+    if (r.code !== 200 || !r.body || !Array.isArray(r.body.files)) throw driveFailure_('list', r.code);
+    r.body.files.forEach(function (f) {
+      if (f && typeof f.id === 'string') out.push({ id: f.id, createdTime: f.createdTime || '' });
+    });
+    pageToken = r.body.nextPageToken || null;
+    if (!pageToken) return out;
+  }
+  return out;
 }
 
 /** The permissions list of a file or folder (`daily` sharing check, §11). Throws a DriveError on failure. */
@@ -2828,7 +3186,8 @@ function tickMessages_(deadline) {
 
 /**
  * §11 step 4 (§8.1 step 3): uploads claimed by a ticket but still in `_staging` (status `complete`). If the ticket's
- * folder was never made (Drive failed at submit), it is made now. A ticket whose move fails waits an hour.
+ * folder was never made (Drive failed at submit), it is made now; a folder id read from the Sheet must pass P1 first
+ * (§8.1.1). A ticket whose move fails, or whose folder fails P1, waits an hour.
  */
 function tickAttachRetries_(deadline) {
   const u = openTable_('uploads');
@@ -2857,8 +3216,12 @@ function tickAttachRetries_(deadline) {
         folderId = folder.id;
         t.setByKey('ticket', n, ticket._row, { sys_folder_id: folder.id, folder_url: folder.webViewLink || '' });
         logEvent_({ level: 'info', action: 'attach', ticket: n, code: 'FOLDER_CREATED' });
+      } else if (ticketFolderCheck_(folderId) !== 'ok') {
+        // P1 (§8.1.1): an id read from the Sheet must be a live folder inside the desk's root; no move otherwise.
+        logEvent_({ level: 'warn', action: 'attach', ticket: n, code: 'PARENT_MISMATCH', detail: 'ticket folder' });
+        folderId = '';
       }
-      ok = attachUploads_(n, folderId);
+      ok = folderId ? attachUploads_(n, folderId) : false;
     } catch (err) {
       logEvent_({ level: 'error', action: 'attach', ticket: n, code: 'FOLDER_FAILED', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
     }
@@ -2974,7 +3337,7 @@ function signOwnerText_(row, col, numCols) {
  *   at offset 0 before anything reaches Drive, PUT without Authorization, bytes_received only from Drive's 308
  *   Range header, size check on completion, day bytes counted on arrival.
  * - submit (tickets.gs) claims complete uploads; attachUploads_ moves them into the ticket folder.
- * - purgeStagingUpload_ is the hard-delete hook for `daily` (B8, §11.1).
+ * - purgeStagingUpload_ is the stale-row hook for `daily` (B8, P2 in §8.1.1); daily deletes the files from Drive's listing.
  */
 
 const UPLOAD_INFLIGHT_TTL_S = 120;
@@ -3291,13 +3654,11 @@ function isStaleStagingUpload_(rec, nowMs) {
 }
 
 /**
- * Hook for `daily` (B8, §11.1): hard-deletes an unattached upload's staging file (`DELETE`, never trash, so it
- * never sits in Brian's quota), drops its session URI property and marks the row `purged`. Throws a DriveError
- * if Drive refuses the delete (the row is left as it was for the next run).
+ * Hook for `daily` (B8, P2 in §8.1.1): marks a stale unattached upload's row `purged` and drops its session URI
+ * property. It deletes nothing in Drive: the staging files themselves are hard-deleted by `daily` from Drive's own
+ * listing of `_staging`, never by the Sheet's `drive_file_id` (a cell anyone with the Sheet can edit, M2 #4).
  */
 function purgeStagingUpload_(t, rec) {
-  const fileId = String(rec.drive_file_id);
-  if (fileId) driveDeleteFile_(fileId);
   scriptProps_().deleteProperty(PROP.UPLOAD_URI_PREFIX + String(rec.upload_id));
   t.setByKey('upload_id', String(rec.upload_id), rec._row, { status: 'purged' });
 }

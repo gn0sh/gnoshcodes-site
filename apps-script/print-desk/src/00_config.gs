@@ -48,6 +48,7 @@ const LIMITS = {
   outboxKeepDays: 90,
   storagePauseBytes: 2 * 1024 * 1024 * 1024, // pause uploads below 2 GB free (§11, finding 4)
   storageResumeBytes: 2.5 * 1024 * 1024 * 1024, // and clear the pause at 2.5 GB free
+  uploadRowKeepDays: 7, // unattached purged upload rows are deleted after 7 days (I-START, §8.1.1)
   retentionWarnDays: 300, // B10 (1-year blanking) must be live before a ticket is 365 days closed (§11.1)
   attachRetryBackoffS: 60 * 60, // a ticket whose file move failed is retried at most hourly
 };

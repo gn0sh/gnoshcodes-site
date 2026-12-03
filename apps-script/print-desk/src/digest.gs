@@ -3,8 +3,8 @@
  * new, and never when OWNER_DIGEST is `off`. Like every email it is rendered at send time from the Sheet, so a digest
  * held back by the owner-mail budget simply reports more when it goes out.
  * It reports: new tickets (number, kind, title, folder link), requester replies (300-character excerpts), desk
- * text held back (unsigned, edited since signing, or too long), drafts the Lead wrote, `EMAIL_SIG` failures and the
- * number of PIN-gate locks since the last digest. Requester text is quoted and labelled "from the requester". No
+ * text held back (unsigned, edited since signing, or too long), drafts the Lead wrote, `EMAIL_SIG` failures,
+ * `PARENT_MISMATCH` skips (P1, §8.1.1) and the number of PIN-gate locks since the last digest. Requester text is quoted and labelled "from the requester". No
  * link keys.
  * "Since the last digest" comes from Sheet cells (sys_owner_notified_at, sys_emailed_at), times (drafts' created_at,
  * log rows after LAST_DIGEST_AT), and for held text, DIGEST_SEEN: {key: fingerprint} of everything held at the last
@@ -60,7 +60,7 @@ function collectDigest_() {
   if (!tickets || !messages) return null;
   const since = Number(getProp_(PROP.LAST_DIGEST_AT) || 0);
   const max = LIMITS.digestItemsMax;
-  const d = { newTickets: [], moreTickets: 0, replies: [], moreReplies: 0, held: [], seen: {}, drafts: {}, draftCount: 0, sigFails: [], locks: 0 };
+  const d = { newTickets: [], moreTickets: 0, replies: [], moreReplies: 0, held: [], seen: {}, drafts: {}, draftCount: 0, sigFails: [], locks: 0, mismatches: [] };
   let seenBefore = {};
   try {
     seenBefore = JSON.parse(getProp_(PROP.DIGEST_SEEN) || '{}') || {};
@@ -127,10 +127,11 @@ function collectDigest_() {
       if (!when || when.getTime() <= since) continue;
       if (code[i] === 'GATE_LOCK') d.locks += 1;
       else if (code[i] === 'EMAIL_SIG' && d.sigFails.indexOf(Number(ticket[i])) < 0 && ticket[i] !== '') d.sigFails.push(Number(ticket[i]));
+      else if (code[i] === 'PARENT_MISMATCH' && d.mismatches.indexOf(Number(ticket[i])) < 0 && ticket[i] !== '') d.mismatches.push(Number(ticket[i]));
     }
   }
 
-  d.hasNews = !!(d.newTickets.length || d.replies.length || d.held.length || d.draftCount || d.sigFails.length || d.locks);
+  d.hasNews = !!(d.newTickets.length || d.replies.length || d.held.length || d.draftCount || d.sigFails.length || d.locks || d.mismatches.length);
   return d;
 }
 
@@ -194,6 +195,10 @@ function digestBody_(d) {
     lines.push("Ticket #" + n + "'s email was changed in the Sheet; nothing was sent.");
   });
   if (d.sigFails.length) lines.push('');
+  d.mismatches.forEach(function (n) {
+    lines.push('Ticket #' + n + ": a Drive id in the Sheet points outside the desk's folders, so its files were not moved or trashed.");
+  });
+  if (d.mismatches.length) lines.push('Check its sys_folder_id and the uploads rows; the app never writes to a Drive id it did not make there.', '');
   if (d.locks) {
     lines.push('The PIN gate locked ' + d.locks + (d.locks === 1 ? ' time' : ' times') + ' since the last digest.', '');
   }
