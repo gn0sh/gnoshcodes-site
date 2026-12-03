@@ -107,11 +107,16 @@ test('GATE_CLOSED: PIN unset, short, or DESK_OPEN=false; no fail is counted', ()
   h.props.api.setProperty('PRINT_DESK_PIN', 'k7m2p');
   assert.equal(unlock(h, 'k7m2p').error.code, 'GATE_CLOSED');
   h.props.api.setProperty('PRINT_DESK_PIN', TEST_PIN);
-  for (const v of ['false', ' FALSE ']) {
+  // Fail closed (M1 review CR#3): anything but unset, blank or `true` closes the desk.
+  for (const v of ['false', ' FALSE ', 'flase', 'no', '0', 'off', 'closed', 'yes', '1', 'truee']) {
     h.props.api.setProperty('DESK_OPEN', v);
-    assert.equal(unlock(h).error.code, 'GATE_CLOSED');
+    assert.equal(unlock(h).error.code, 'GATE_CLOSED', v);
   }
-  h.props.api.setProperty('DESK_OPEN', 'true');
+  for (const v of ['true', ' TRUE ', '', '  ']) {
+    h.props.api.setProperty('DESK_OPEN', v);
+    assert.equal(unlock(h).ok, true, JSON.stringify(v));
+  }
+  h.props.api.deleteProperty('DESK_OPEN');
   assert.equal(unlock(h).ok, true);
   assert.equal(h.props.api.getProperty('GATE_FAILS'), null);
 });

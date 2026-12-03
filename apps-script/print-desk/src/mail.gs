@@ -49,19 +49,27 @@ function trySendOutboxRow_(id) {
   }
 }
 
+/** A `sending` claim older than this belongs to an execution that died (6 min max, F2): the row is pending again. */
+const OUTBOX_CLAIM_STALE_MS = 10 * 60 * 1000;
+
 /**
  * Sends a pending outbox row if its budget allows; returns true when sent. A row left pending (quota reserve,
  * owner budget, template not built yet, lock busy) is retried by tick. `to` is filled at send time from the
  * verified ticket cell (requester) or OWNER_EMAIL (owner), never trusted from the outbox row.
+ * Exactly-once (M1 review CR#2 / SEC#2): the row is claimed `pending` -> `sending` (claim time in `sent_at`) under
+ * the script lock before MailApp is called, so the inline send and tick can't both send it. Every write re-finds
+ * the row by its id.
  */
 function sendOutboxRow_(t, row) {
   const rec = t.readRow(row);
+  const id = String(rec.id);
   if (String(rec.status) === 'sent') return true;
-  if (String(rec.status) !== 'pending') return false;
+  if (!outboxClaimable_(rec)) return false;
   const kind = String(rec.kind);
   const ownerEmail = getProp_(PROP.OWNER_EMAIL);
   let to;
   let msg;
+  let owner = false;
 
   if (REQUESTER_MAIL_KINDS.indexOf(kind) >= 0) {
     if (MailApp.getRemainingDailyQuota() <= LIMITS.mailReserve) return false;
@@ -86,10 +94,18 @@ function sendOutboxRow_(t, row) {
     if (MailApp.getRemainingDailyQuota() < 1) return false;
     msg = renderOwnerMail_(kind, rec);
     if (!msg) return false;
-    if (!reserveOwnerMail_()) return false;
+    owner = true;
     to = ownerEmail;
   } else {
     failOutboxRow_(t, row, rec, 'BAD_KIND');
+    return false;
+  }
+
+  const claim = claimOutboxRow_(t, id, row);
+  if (claim !== 'claimed') return claim === 'sent';
+  // The owner budget is taken only once the row is ours, so a lost claim never spends it.
+  if (owner && !reserveOwnerMail_()) {
+    t.setByKey('id', id, row, { status: 'pending', sent_at: '' });
     return false;
   }
 
@@ -99,23 +115,44 @@ function sendOutboxRow_(t, row) {
     MailApp.sendEmail(options);
   } catch (err) {
     const attempts = (Number(rec.attempts) || 0) + 1;
-    t.setCell(row, 'attempts', attempts);
-    t.setCell(row, 'last_error', 'MAIL_ERROR');
-    if (attempts >= LIMITS.mailMaxAttempts) {
-      t.setCell(row, 'status', 'failed');
-      logEvent_({ level: 'error', action: 'mail', ticket: rec.ticket, code: 'MAIL_FAILED', detail: kind });
-    }
+    const failed = attempts >= LIMITS.mailMaxAttempts;
+    t.setByKey('id', id, row, { attempts: attempts, last_error: 'MAIL_ERROR', status: failed ? 'failed' : 'pending', sent_at: '' });
+    if (failed) logEvent_({ level: 'error', action: 'mail', ticket: rec.ticket, code: 'MAIL_FAILED', detail: kind });
     return false;
   }
-  t.setCell(row, 'status', 'sent');
-  t.setCell(row, 'sent_at', new Date());
-  t.setCell(row, 'to', to);
+  t.setByKey('id', id, row, { status: 'sent', sent_at: new Date(), to: to });
   return true;
 }
 
+/** `pending`, or a `sending` claim gone stale (its execution died before marking the row). */
+function outboxClaimable_(rec) {
+  const status = String(rec.status);
+  if (status === 'pending') return true;
+  if (status !== 'sending') return false;
+  const at = cellDate_(rec.sent_at);
+  return !at || Date.now() - at.getTime() >= OUTBOX_CLAIM_STALE_MS;
+}
+
+/**
+ * Under the script lock: re-reads the row by id and, if still claimable, marks it `sending` with the claim time.
+ * Returns 'claimed', 'sent' (another run already sent it), or 'skip' (lock busy, row gone, claimed elsewhere).
+ */
+function claimOutboxRow_(t, id, rowHint) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(LIMITS.lockWaitMs)) return 'skip';
+  try {
+    const now = t.readByKey('id', id, rowHint);
+    if (!now) return 'skip';
+    if (String(now.status) === 'sent') return 'sent';
+    if (!outboxClaimable_(now)) return 'skip';
+    return t.setByKey('id', id, now._row, { status: 'sending', sent_at: new Date() }) ? 'claimed' : 'skip';
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function failOutboxRow_(t, row, rec, code) {
-  t.setCell(row, 'status', 'failed');
-  t.setCell(row, 'last_error', code);
+  t.setByKey('id', String(rec.id), row, { status: 'failed', last_error: code });
   logEvent_({ level: 'error', action: 'mail', ticket: rec.ticket, code: code, detail: String(rec.kind) });
 }
 

@@ -43,11 +43,15 @@ function actionSubmit_(req) {
     const t = requireTable_('tickets');
     const records = t.readRecords();
     const email = r.email.toLowerCase();
+    const address = addressKey_(email);
     const today = todayLocal_();
     const tz = Session.getScriptTimeZone();
+    const recent = Date.now() - 36 * 60 * 60 * 1000;
     const sameEmailToday = records.some(function (rec) {
       const at = cellDate_(rec.created_at);
-      return at && String(rec.requester_email).toLowerCase() === email && Utilities.formatDate(at, tz, 'yyyy-MM-dd') === today;
+      // Older rows can't be "today" in any time zone: skip them before the costly formatDate (M1 review #8).
+      if (!at || at.getTime() < recent) return false;
+      return addressKey_(rec.requester_email) === address && Utilities.formatDate(at, tz, 'yyyy-MM-dd') === today;
     });
     if (sameEmailToday) throw deskError_('RATE_LIMITED', { scope: 'email' });
 
@@ -129,8 +133,7 @@ function afterCreate_(n, row, title, uploadRows) {
     const rootId = getProp_(PROP.ROOT_FOLDER_ID);
     if (!rootId) throw new Error('ROOT_FOLDER_ID missing: run setup');
     const folder = driveCreateFolder_(ticketFolderName_(n, title), rootId);
-    t.setCell(row, 'sys_folder_id', folder.id);
-    t.setCell(row, 'folder_url', folder.webViewLink || '');
+    t.setByKey('ticket', n, row, { sys_folder_id: folder.id, folder_url: folder.webViewLink || '' });
     if (uploadRows.length) attachUploads_(n, folder.id);
   } catch (err) {
     logEvent_({
@@ -141,7 +144,25 @@ function afterCreate_(n, row, title, uploadRows) {
       detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error',
     });
   }
-  t.setCell(row, 'files', filesSummary_(uploadRows));
+  t.setByKey('ticket', n, row, { files: filesSummary_(uploadRows) });
+}
+
+/**
+ * The address as the one-ticket-per-address-per-day cap sees it (§10 step 3, M1 security #3): lowercase, `+tag`
+ * dropped, and for gmail.com / googlemail.com the dots too, since those all reach the same inbox. Used for this
+ * check only; the ticket keeps and emails the address as typed.
+ */
+function addressKey_(email) {
+  const s = String(email).trim().toLowerCase();
+  const at = s.lastIndexOf('@');
+  if (at < 1) return s;
+  let local = s.slice(0, at);
+  let domain = s.slice(at + 1);
+  const plus = local.indexOf('+');
+  if (plus > 0) local = local.slice(0, plus);
+  if (domain === 'googlemail.com') domain = 'gmail.com';
+  if (domain === 'gmail.com') local = local.replace(/\./g, '');
+  return local + '@' + domain;
 }
 
 /** `#1009 <title, first 40 chars, [\/:*?"<>|] removed>` (§5.4). */
@@ -213,7 +234,7 @@ function claimUploads_(uploadRows, n) {
   if (!uploadRows.length) return;
   const t = requireTable_('uploads');
   uploadRows.forEach(function (u) {
-    t.setCell(u._row, 'ticket', n);
+    t.setByKey('upload_id', String(u.upload_id), u._row, { ticket: n });
   });
 }
 
@@ -518,7 +539,7 @@ function actionTicketReply_(req) {
     const now = new Date();
     t.append({ ticket: n, author: 'requester', body: body, created_at: now, sys_msg_id: id });
     bumpDayCounter_('replies', 1);
-    requireTable_('tickets').setCell(ticket._row, 'last_activity_at', now);
+    requireTable_('tickets').setByKey('ticket', n, ticket._row, { last_activity_at: now });
     return { message: { ticket: n, author: 'requester', body: body, created_at: now, sys_msg_id: id } };
   });
   const m = result.message;

@@ -680,13 +680,15 @@ function normalizePin_(pin) {
 }
 
 /**
- * The usable PIN, or null when the desk is closed: PIN unset, shorter than 6, weak, or DESK_OPEN=false (§7 step 2).
+ * The usable PIN, or null when the desk is closed: PIN unset, shorter than 6, weak, or DESK_OPEN set to anything but
+ * blank or `true` (§7 step 2).
  * The PIN is never logged or returned.
  */
 function deskPin_() {
   const p = scriptProps_();
   const open = p.getProperty(PROP.DESK_OPEN);
-  if (open !== null && String(open).trim().toLowerCase() === 'false') return null;
+  // Fail closed (M1 review CR#3): only unset, blank or `true` leave the desk open; a typo like `flase` or `no` closes it.
+  if (open !== null && ['', 'true'].indexOf(String(open).trim().toLowerCase()) < 0) return null;
   const raw = p.getProperty(PROP.PIN);
   if (raw === null) return null;
   const pin = normalizePin_(raw);
@@ -944,19 +946,27 @@ function trySendOutboxRow_(id) {
   }
 }
 
+/** A `sending` claim older than this belongs to an execution that died (6 min max, F2): the row is pending again. */
+const OUTBOX_CLAIM_STALE_MS = 10 * 60 * 1000;
+
 /**
  * Sends a pending outbox row if its budget allows; returns true when sent. A row left pending (quota reserve,
  * owner budget, template not built yet, lock busy) is retried by tick. `to` is filled at send time from the
  * verified ticket cell (requester) or OWNER_EMAIL (owner), never trusted from the outbox row.
+ * Exactly-once (M1 review CR#2 / SEC#2): the row is claimed `pending` -> `sending` (claim time in `sent_at`) under
+ * the script lock before MailApp is called, so the inline send and tick can't both send it. Every write re-finds
+ * the row by its id.
  */
 function sendOutboxRow_(t, row) {
   const rec = t.readRow(row);
+  const id = String(rec.id);
   if (String(rec.status) === 'sent') return true;
-  if (String(rec.status) !== 'pending') return false;
+  if (!outboxClaimable_(rec)) return false;
   const kind = String(rec.kind);
   const ownerEmail = getProp_(PROP.OWNER_EMAIL);
   let to;
   let msg;
+  let owner = false;
 
   if (REQUESTER_MAIL_KINDS.indexOf(kind) >= 0) {
     if (MailApp.getRemainingDailyQuota() <= LIMITS.mailReserve) return false;
@@ -981,10 +991,18 @@ function sendOutboxRow_(t, row) {
     if (MailApp.getRemainingDailyQuota() < 1) return false;
     msg = renderOwnerMail_(kind, rec);
     if (!msg) return false;
-    if (!reserveOwnerMail_()) return false;
+    owner = true;
     to = ownerEmail;
   } else {
     failOutboxRow_(t, row, rec, 'BAD_KIND');
+    return false;
+  }
+
+  const claim = claimOutboxRow_(t, id, row);
+  if (claim !== 'claimed') return claim === 'sent';
+  // The owner budget is taken only once the row is ours, so a lost claim never spends it.
+  if (owner && !reserveOwnerMail_()) {
+    t.setByKey('id', id, row, { status: 'pending', sent_at: '' });
     return false;
   }
 
@@ -994,23 +1012,44 @@ function sendOutboxRow_(t, row) {
     MailApp.sendEmail(options);
   } catch (err) {
     const attempts = (Number(rec.attempts) || 0) + 1;
-    t.setCell(row, 'attempts', attempts);
-    t.setCell(row, 'last_error', 'MAIL_ERROR');
-    if (attempts >= LIMITS.mailMaxAttempts) {
-      t.setCell(row, 'status', 'failed');
-      logEvent_({ level: 'error', action: 'mail', ticket: rec.ticket, code: 'MAIL_FAILED', detail: kind });
-    }
+    const failed = attempts >= LIMITS.mailMaxAttempts;
+    t.setByKey('id', id, row, { attempts: attempts, last_error: 'MAIL_ERROR', status: failed ? 'failed' : 'pending', sent_at: '' });
+    if (failed) logEvent_({ level: 'error', action: 'mail', ticket: rec.ticket, code: 'MAIL_FAILED', detail: kind });
     return false;
   }
-  t.setCell(row, 'status', 'sent');
-  t.setCell(row, 'sent_at', new Date());
-  t.setCell(row, 'to', to);
+  t.setByKey('id', id, row, { status: 'sent', sent_at: new Date(), to: to });
   return true;
 }
 
+/** `pending`, or a `sending` claim gone stale (its execution died before marking the row). */
+function outboxClaimable_(rec) {
+  const status = String(rec.status);
+  if (status === 'pending') return true;
+  if (status !== 'sending') return false;
+  const at = cellDate_(rec.sent_at);
+  return !at || Date.now() - at.getTime() >= OUTBOX_CLAIM_STALE_MS;
+}
+
+/**
+ * Under the script lock: re-reads the row by id and, if still claimable, marks it `sending` with the claim time.
+ * Returns 'claimed', 'sent' (another run already sent it), or 'skip' (lock busy, row gone, claimed elsewhere).
+ */
+function claimOutboxRow_(t, id, rowHint) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(LIMITS.lockWaitMs)) return 'skip';
+  try {
+    const now = t.readByKey('id', id, rowHint);
+    if (!now) return 'skip';
+    if (String(now.status) === 'sent') return 'sent';
+    if (!outboxClaimable_(now)) return 'skip';
+    return t.setByKey('id', id, now._row, { status: 'sending', sent_at: new Date() }) ? 'claimed' : 'skip';
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function failOutboxRow_(t, row, rec, code) {
-  t.setCell(row, 'status', 'failed');
-  t.setCell(row, 'last_error', code);
+  t.setByKey('id', String(rec.id), row, { status: 'failed', last_error: code });
   logEvent_({ level: 'error', action: 'mail', ticket: rec.ticket, code: code, detail: String(rec.kind) });
 }
 
@@ -1161,10 +1200,13 @@ function ensureSecrets_(changes) {
       changes.push((v ? 'replaced short ' : 'created ') + key);
     }
   });
-  if (!p.getProperty(PROP.NEXT_TICKET)) {
-    p.setProperty(PROP.NEXT_TICKET, String(FIRST_TICKET));
-    changes.push('NEXT_TICKET ' + FIRST_TICKET);
-  }
+  // The ticket counter is only ever written under the script lock (§10), even here.
+  withScriptLock_(function () {
+    if (!p.getProperty(PROP.NEXT_TICKET)) {
+      p.setProperty(PROP.NEXT_TICKET, String(FIRST_TICKET));
+      changes.push('NEXT_TICKET ' + FIRST_TICKET);
+    }
+  });
   if (!p.getProperty(PROP.OWNER_EMAIL)) {
     const email = Session.getEffectiveUser().getEmail();
     if (!email) throw new Error('setup could not read your email address (userinfo.email scope); approve the scopes and run it again.');
@@ -1363,10 +1405,64 @@ function makeTable_(name, sheet, cols) {
     return rec;
   }
 
+  function sameKey(cell, key) {
+    if (typeof key === 'number') return cell !== '' && cell !== null && Number(cell) === key;
+    return String(cell) === String(key);
+  }
+
+  /**
+   * Row identity (M1 review CR#1 / SEC#1): the current row of the record whose `keyHeader` cell is `keyValue`.
+   * Row numbers go stale whenever someone sorts, inserts or deletes rows in the Sheet (the owner, the Lead) while
+   * an execution is between its read and its write, so a row number is only a hint: it is used if its key still
+   * matches, else the column is searched again. 0 if the record is gone.
+   */
+  function locate(keyHeader, keyValue, rowHint) {
+    if (keyValue === '' || keyValue === null || keyValue === undefined) return 0;
+    const last = sheet.getLastRow();
+    const col = colOf(keyHeader);
+    if (rowHint >= 2 && rowHint <= last && sameKey(unescapeCell_(sheet.getRange(rowHint, col).getValue()), keyValue)) {
+      return rowHint;
+    }
+    if (last < 2) return 0;
+    const values = sheet.getRange(2, col, last - 1, 1).getValues();
+    for (let i = 0; i < values.length; i += 1) {
+      if (sameKey(unescapeCell_(values[i][0]), keyValue)) return i + 2;
+    }
+    return 0;
+  }
+
   return {
     name: name,
     sheet: sheet,
     cols: cols,
+    locate: locate,
+    /** The record keyed `keyValue` as it is now (re-found if it moved), or null if it's gone. */
+    readByKey: function (keyHeader, keyValue, rowHint) {
+      const row = locate(keyHeader, keyValue, rowHint);
+      return row ? toRecord(sheet.getRange(row, 1, 1, width).getValues()[0], row) : null;
+    },
+    /**
+     * The write to use after any read (M1 review CR#1): writes `values` ({header: value}) as single cells into the
+     * row whose `keyHeader` is `keyValue`, re-finding it if it moved. If it's gone, writes nothing and logs
+     * ROW_MOVED. Returns the row written, or 0.
+     */
+    setByKey: function (keyHeader, keyValue, rowHint, values) {
+      const row = locate(keyHeader, keyValue, rowHint);
+      if (!row) {
+        logEvent_({
+          level: 'warn',
+          action: 'sheet',
+          ticket: name === 'tickets' ? keyValue : '',
+          code: 'ROW_MOVED',
+          detail: name + ': record gone, not written: ' + Object.keys(values).join(','),
+        });
+        return 0;
+      }
+      Object.keys(values).forEach(function (h) {
+        sheet.getRange(row, colOf(h)).setValue(escapeCell_(values[h]));
+      });
+      return row;
+    },
     lastRow: function () {
       return sheet.getLastRow();
     },
@@ -1403,7 +1499,10 @@ function makeTable_(name, sheet, cols) {
       sheet.appendRow(row);
       return sheet.getLastRow();
     },
-    /** Writes one cell, so a concurrent human edit to another cell of the row is never overwritten (§14). */
+    /**
+     * Writes one cell by row number. Row numbers go stale (sorts, deletes): app code writes through setByKey;
+     * this stays for tests and setup only.
+     */
     setCell: function (rowNumber, header, value) {
       sheet.getRange(rowNumber, colOf(header)).setValue(escapeCell_(value));
     },
@@ -1570,11 +1669,15 @@ function actionSubmit_(req) {
     const t = requireTable_('tickets');
     const records = t.readRecords();
     const email = r.email.toLowerCase();
+    const address = addressKey_(email);
     const today = todayLocal_();
     const tz = Session.getScriptTimeZone();
+    const recent = Date.now() - 36 * 60 * 60 * 1000;
     const sameEmailToday = records.some(function (rec) {
       const at = cellDate_(rec.created_at);
-      return at && String(rec.requester_email).toLowerCase() === email && Utilities.formatDate(at, tz, 'yyyy-MM-dd') === today;
+      // Older rows can't be "today" in any time zone: skip them before the costly formatDate (M1 review #8).
+      if (!at || at.getTime() < recent) return false;
+      return addressKey_(rec.requester_email) === address && Utilities.formatDate(at, tz, 'yyyy-MM-dd') === today;
     });
     if (sameEmailToday) throw deskError_('RATE_LIMITED', { scope: 'email' });
 
@@ -1656,8 +1759,7 @@ function afterCreate_(n, row, title, uploadRows) {
     const rootId = getProp_(PROP.ROOT_FOLDER_ID);
     if (!rootId) throw new Error('ROOT_FOLDER_ID missing: run setup');
     const folder = driveCreateFolder_(ticketFolderName_(n, title), rootId);
-    t.setCell(row, 'sys_folder_id', folder.id);
-    t.setCell(row, 'folder_url', folder.webViewLink || '');
+    t.setByKey('ticket', n, row, { sys_folder_id: folder.id, folder_url: folder.webViewLink || '' });
     if (uploadRows.length) attachUploads_(n, folder.id);
   } catch (err) {
     logEvent_({
@@ -1668,7 +1770,25 @@ function afterCreate_(n, row, title, uploadRows) {
       detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error',
     });
   }
-  t.setCell(row, 'files', filesSummary_(uploadRows));
+  t.setByKey('ticket', n, row, { files: filesSummary_(uploadRows) });
+}
+
+/**
+ * The address as the one-ticket-per-address-per-day cap sees it (§10 step 3, M1 security #3): lowercase, `+tag`
+ * dropped, and for gmail.com / googlemail.com the dots too, since those all reach the same inbox. Used for this
+ * check only; the ticket keeps and emails the address as typed.
+ */
+function addressKey_(email) {
+  const s = String(email).trim().toLowerCase();
+  const at = s.lastIndexOf('@');
+  if (at < 1) return s;
+  let local = s.slice(0, at);
+  let domain = s.slice(at + 1);
+  const plus = local.indexOf('+');
+  if (plus > 0) local = local.slice(0, plus);
+  if (domain === 'googlemail.com') domain = 'gmail.com';
+  if (domain === 'gmail.com') local = local.replace(/\./g, '');
+  return local + '@' + domain;
 }
 
 /** `#1009 <title, first 40 chars, [\/:*?"<>|] removed>` (§5.4). */
@@ -1740,7 +1860,7 @@ function claimUploads_(uploadRows, n) {
   if (!uploadRows.length) return;
   const t = requireTable_('uploads');
   uploadRows.forEach(function (u) {
-    t.setCell(u._row, 'ticket', n);
+    t.setByKey('upload_id', String(u.upload_id), u._row, { ticket: n });
   });
 }
 
@@ -2045,7 +2165,7 @@ function actionTicketReply_(req) {
     const now = new Date();
     t.append({ ticket: n, author: 'requester', body: body, created_at: now, sys_msg_id: id });
     bumpDayCounter_('replies', 1);
-    requireTable_('tickets').setCell(ticket._row, 'last_activity_at', now);
+    requireTable_('tickets').setByKey('ticket', n, ticket._row, { last_activity_at: now });
     return { message: { ticket: n, author: 'requester', body: body, created_at: now, sys_msg_id: id } };
   });
   const m = result.message;
@@ -2233,7 +2353,7 @@ function actionUploadChunk_(req) {
   });
   const accepted = { bytes: 0 };
   try {
-    return receiveChunk_(t, rowNumber, uploadId, req.offset, req.data, accepted);
+    return receiveChunk_(t, rowNumber, uploadId, session.sid, req.offset, req.data, accepted);
   } finally {
     finishChunk_(inflightKey, accepted.bytes);
   }
@@ -2249,8 +2369,11 @@ function findUploadRow_(t, uploadId, sid) {
 }
 
 /** Holding the upload's mutex: checks the chunk, forwards it to Drive and records what Drive says it holds. */
-function receiveChunk_(t, rowNumber, uploadId, offset, data, accepted) {
-  const rec = t.readRow(rowNumber);
+function receiveChunk_(t, rowHint, uploadId, sid, offset, data, accepted) {
+  // Re-read by id now that we hold the mutex: the row may have moved (sort) or changed since it was found.
+  const rec = t.readByKey('upload_id', uploadId, rowHint);
+  if (!rec || String(rec.session_id) !== sid) throw deskError_('UPLOAD_NOT_FOUND');
+  const rowNumber = rec._row;
   const status = String(rec.status);
   const size = Number(rec.size_declared);
   const received = Number(rec.bytes_received) || 0;
@@ -2297,7 +2420,7 @@ function receiveChunk_(t, rowNumber, uploadId, offset, data, accepted) {
       throw deskError_('UPLOAD_FAILED');
     }
     accepted.bytes = Math.max(0, got - offset);
-    t.setCell(rowNumber, 'bytes_received', got);
+    t.setByKey('upload_id', uploadId, rowNumber, { bytes_received: got });
     return { received: got, complete: false };
   }
 
@@ -2324,9 +2447,7 @@ function receiveChunk_(t, rowNumber, uploadId, offset, data, accepted) {
       failUpload_(t, rowNumber, uploadId, 'UPLOAD_FAILED', fileId ? 'size mismatch' : 'HTTP ' + put.code + ' no id');
       throw deskError_('UPLOAD_FAILED');
     }
-    t.setCell(rowNumber, 'drive_file_id', fileId);
-    t.setCell(rowNumber, 'bytes_received', size);
-    t.setCell(rowNumber, 'status', 'complete');
+    t.setByKey('upload_id', uploadId, rowNumber, { drive_file_id: fileId, bytes_received: size, status: 'complete' });
     scriptProps_().deleteProperty(PROP.UPLOAD_URI_PREFIX + uploadId);
     return { received: size, complete: true };
   }
@@ -2337,7 +2458,7 @@ function receiveChunk_(t, rowNumber, uploadId, offset, data, accepted) {
 
 /** Marks the row failed and forgets its session URI; the client restarts the file from upload.start. */
 function failUpload_(t, rowNumber, uploadId, code, detail) {
-  t.setCell(rowNumber, 'status', 'failed');
+  t.setByKey('upload_id', uploadId, rowNumber, { status: 'failed' });
   scriptProps_().deleteProperty(PROP.UPLOAD_URI_PREFIX + uploadId);
   logEvent_({ level: code === 'FILE_TYPE' ? 'warn' : 'error', action: 'upload.chunk', code: code, detail: detail });
 }
@@ -2391,7 +2512,7 @@ function attachUploads_(n, folderId) {
     try {
       if (!fileId || !folderId || !stagingId) throw new Error('attach: missing id');
       driveMoveFile_(fileId, folderId, stagingId, name);
-      t.setCell(u._row, 'status', 'attached');
+      t.setByKey('upload_id', String(u.upload_id), u._row, { status: 'attached' });
     } catch (err) {
       ok = false;
       logEvent_({
@@ -2426,7 +2547,7 @@ function purgeStagingUpload_(t, rec) {
   const fileId = String(rec.drive_file_id);
   if (fileId) driveDeleteFile_(fileId);
   scriptProps_().deleteProperty(PROP.UPLOAD_URI_PREFIX + String(rec.upload_id));
-  t.setCell(rec._row, 'status', 'purged');
+  t.setByKey('upload_id', String(rec.upload_id), rec._row, { status: 'purged' });
 }
 
 // ---- src/util.gs ----

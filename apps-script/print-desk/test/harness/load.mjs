@@ -28,9 +28,9 @@ export const OWNER_EMAIL = 'owner@example.com';
 
 export function createHarness(opts = {}) {
   const clock = createClock(opts.now);
-  const props = createProperties(opts.props ?? {});
-  const cache = createCache({ clock });
   const lock = createLock();
+  const props = createProperties(opts.props ?? {}, { lockState: lock.state });
+  const cache = createCache({ clock });
   const mail = createMail({ clock, lockState: lock.state, quota: opts.mailQuota ?? 100 });
   const script = createScriptApp({ token: 'test-oauth-token' });
   const sheets = createSpreadsheetApp({ name: 'Print Desk inbox' });

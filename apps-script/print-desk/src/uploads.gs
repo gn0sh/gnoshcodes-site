@@ -138,7 +138,7 @@ function actionUploadChunk_(req) {
   });
   const accepted = { bytes: 0 };
   try {
-    return receiveChunk_(t, rowNumber, uploadId, req.offset, req.data, accepted);
+    return receiveChunk_(t, rowNumber, uploadId, session.sid, req.offset, req.data, accepted);
   } finally {
     finishChunk_(inflightKey, accepted.bytes);
   }
@@ -154,8 +154,11 @@ function findUploadRow_(t, uploadId, sid) {
 }
 
 /** Holding the upload's mutex: checks the chunk, forwards it to Drive and records what Drive says it holds. */
-function receiveChunk_(t, rowNumber, uploadId, offset, data, accepted) {
-  const rec = t.readRow(rowNumber);
+function receiveChunk_(t, rowHint, uploadId, sid, offset, data, accepted) {
+  // Re-read by id now that we hold the mutex: the row may have moved (sort) or changed since it was found.
+  const rec = t.readByKey('upload_id', uploadId, rowHint);
+  if (!rec || String(rec.session_id) !== sid) throw deskError_('UPLOAD_NOT_FOUND');
+  const rowNumber = rec._row;
   const status = String(rec.status);
   const size = Number(rec.size_declared);
   const received = Number(rec.bytes_received) || 0;
@@ -202,7 +205,7 @@ function receiveChunk_(t, rowNumber, uploadId, offset, data, accepted) {
       throw deskError_('UPLOAD_FAILED');
     }
     accepted.bytes = Math.max(0, got - offset);
-    t.setCell(rowNumber, 'bytes_received', got);
+    t.setByKey('upload_id', uploadId, rowNumber, { bytes_received: got });
     return { received: got, complete: false };
   }
 
@@ -229,9 +232,7 @@ function receiveChunk_(t, rowNumber, uploadId, offset, data, accepted) {
       failUpload_(t, rowNumber, uploadId, 'UPLOAD_FAILED', fileId ? 'size mismatch' : 'HTTP ' + put.code + ' no id');
       throw deskError_('UPLOAD_FAILED');
     }
-    t.setCell(rowNumber, 'drive_file_id', fileId);
-    t.setCell(rowNumber, 'bytes_received', size);
-    t.setCell(rowNumber, 'status', 'complete');
+    t.setByKey('upload_id', uploadId, rowNumber, { drive_file_id: fileId, bytes_received: size, status: 'complete' });
     scriptProps_().deleteProperty(PROP.UPLOAD_URI_PREFIX + uploadId);
     return { received: size, complete: true };
   }
@@ -242,7 +243,7 @@ function receiveChunk_(t, rowNumber, uploadId, offset, data, accepted) {
 
 /** Marks the row failed and forgets its session URI; the client restarts the file from upload.start. */
 function failUpload_(t, rowNumber, uploadId, code, detail) {
-  t.setCell(rowNumber, 'status', 'failed');
+  t.setByKey('upload_id', uploadId, rowNumber, { status: 'failed' });
   scriptProps_().deleteProperty(PROP.UPLOAD_URI_PREFIX + uploadId);
   logEvent_({ level: code === 'FILE_TYPE' ? 'warn' : 'error', action: 'upload.chunk', code: code, detail: detail });
 }
@@ -296,7 +297,7 @@ function attachUploads_(n, folderId) {
     try {
       if (!fileId || !folderId || !stagingId) throw new Error('attach: missing id');
       driveMoveFile_(fileId, folderId, stagingId, name);
-      t.setCell(u._row, 'status', 'attached');
+      t.setByKey('upload_id', String(u.upload_id), u._row, { status: 'attached' });
     } catch (err) {
       ok = false;
       logEvent_({
@@ -331,5 +332,5 @@ function purgeStagingUpload_(t, rec) {
   const fileId = String(rec.drive_file_id);
   if (fileId) driveDeleteFile_(fileId);
   scriptProps_().deleteProperty(PROP.UPLOAD_URI_PREFIX + String(rec.upload_id));
-  t.setCell(rec._row, 'status', 'purged');
+  t.setByKey('upload_id', String(rec.upload_id), rec._row, { status: 'purged' });
 }
