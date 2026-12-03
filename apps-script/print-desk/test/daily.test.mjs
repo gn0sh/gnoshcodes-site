@@ -133,6 +133,23 @@ test('P2: staging deletes come from Drive\'s listing; a Sheet drive_file_id poin
   assert.equal(h.rows('uploads')[row - 2].status, 'purged');
 });
 
+test('M3 review N6: driveListChildren_ follows nextPageToken, and the staging sweep sees every page', () => {
+  const h = fresh();
+  const staging = h.props.api.getProperty('STAGING_FOLDER_ID');
+  const seeded = [];
+  for (let i = 0; i < 5; i += 1) seeded.push(h.drive.seedFile({ name: `stray-${i}.stl`, mimeType: 'model/stl', parents: [staging] }, 'solid x'));
+  h.drive.listing.pageMax = 2;
+  const listed = JSON.parse(h.run(`JSON.stringify(driveListChildren_(${JSON.stringify(staging)}))`));
+  assert.deepEqual(listed.map((f) => f.id).sort(), seeded.slice().sort(), 'all 5 files over 3 pages, none twice');
+  const lists = h.drive.requests.filter((r) => r.method === 'GET' && decodeURIComponent(r.url.replace(/\+/g, ' ')).includes('in parents'));
+  assert.equal(lists.length, 3);
+  assert.ok(decodeURIComponent(lists[1].url).includes('pageToken=page-2'));
+
+  h.clock.advanceDays(1);
+  daily(h);
+  for (const id of seeded) assert.equal(h.drive.view(id), null, `${id} on a later page is swept too`);
+});
+
 test('P2: a staging file younger than 24 h, or claimed by a ticket with its move pending, stays', () => {
   const h = fresh();
   const session = unlock(h);

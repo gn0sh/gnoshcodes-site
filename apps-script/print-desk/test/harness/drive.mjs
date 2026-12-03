@@ -1,6 +1,6 @@
 // Fake Google Drive v3 REST server plus the UrlFetchApp mock that talks to it.
 // Covers what §8/§11 use: resumable upload sessions (308 until done, 256 KiB chunk rule, one-week expiry),
-// metadata create (folders), get, patch (rename, parents, trash), delete, permissions, and a small list query.
+// metadata create (folders), get, patch (rename, parents, trash), delete, permissions, and a small paged list query.
 // Any other host fails loudly: tests never reach the network.
 // Injectable failures: drive.failNext({ method, urlIncludes, status, body, throws, times, before }); `before()` runs
 // when the failure is taken (e.g. to move the clock while the request is in flight).
@@ -32,6 +32,8 @@ export function createDrive({ clock, token, ownerEmail = 'owner@example.com' }) 
   const files = new Map();
   // Drive storage for `about` (F12): 15 GB account, `otherUsage` stands for Gmail/Photos; limit null = unlimited.
   const storage = { limit: 15 * 1024 ** 3, otherUsage: 0 };
+  // files.list paging: pages are min(pageSize, listing.pageMax) long; nextPageToken is opaque to the caller.
+  const listing = { pageMax: 1000 };
   const sessions = new Map();
   const failures = [];
   const requests = [];
@@ -160,7 +162,13 @@ export function createDrive({ clock, token, ownerEmail = 'owner@example.com' }) 
         else return apiError(400, `harness: unsupported q clause ${c}`);
       }
       const inner = /files\(([^)]*)\)/.exec(q.get('fields') ?? '');
-      return json(200, { files: list.map((f) => pickFields(view(f), inner ? inner[1] : 'id,name')) });
+      const size = Math.min(Number(q.get('pageSize')) || 100, listing.pageMax);
+      const token = q.get('pageToken');
+      const start = token ? Number(/^page-(\d+)$/.exec(token)?.[1] ?? NaN) : 0;
+      if (!Number.isInteger(start)) return apiError(400, 'Invalid page token');
+      const page = list.slice(start, start + size).map((f) => pickFields(view(f), inner ? inner[1] : 'id,name'));
+      const more = start + size < list.length && /nextPageToken/.test(q.get('fields') ?? '');
+      return json(200, more ? { nextPageToken: `page-${start + size}`, files: page } : { files: page });
     }
 
     const f = files.get(rest[0]);
@@ -195,6 +203,7 @@ export function createDrive({ clock, token, ownerEmail = 'owner@example.com' }) 
     sessions,
     requests,
     storage,
+    listing,
     failNext(spec) {
       failures.push({ times: 1, status: 500, body: { error: { code: 500, message: 'Backend Error' } }, ...spec });
     },
