@@ -76,9 +76,26 @@
 
       <div class="field">
         <label for="f-modelLink">Link to the model</label>
-        <p class="hint" id="h-modelLink">For example a Printables, MakerWorld or Thingiverse page. Needed for a new print.</p>
+        <p class="hint" id="h-modelLink">For example a Printables, MakerWorld or Thingiverse page. A new print needs a link or a model file.</p>
         <input id="f-modelLink" name="modelLink" type="url" inputmode="url" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://" aria-describedby="h-modelLink e-modelLink">
         <p id="e-modelLink" class="field-error" hidden></p>
+      </div>
+
+      <div class="field" id="g-model">
+        <label for="f-model">Model file</label>
+        <p class="hint" id="h-model">STL, 3MF or STEP, up to 25 MB. Use this instead of a link, or as well.</p>
+        <input id="f-model" name="modelFile" type="file" accept=".stl,.3mf,.step,.stp" aria-describedby="h-model e-model">
+        <ul id="model-list" class="file-list" aria-label="Model file"></ul>
+        <p id="e-model" class="field-error" hidden></p>
+      </div>
+
+      <div class="field" id="g-photos">
+        <label for="f-photos">Photos</label>
+        <p class="hint" id="h-photos">Up to 3, for example of the broken part. We make them smaller on your device before sending.</p>
+        <input id="f-photos" name="photoFiles" type="file" accept="image/*" multiple aria-describedby="h-photos h-photos-left e-photos">
+        <p id="h-photos-left" class="hint"></p>
+        <ul id="photo-list" class="file-list" aria-label="Photos"></ul>
+        <p id="e-photos" class="field-error" hidden></p>
       </div>
 
       <fieldset id="g-colors" class="field" aria-describedby="h-colors e-colors">
@@ -145,6 +162,8 @@
     </form>
     <p id="privacy" class="privacy">We keep your name, email, request and files to handle your print. Brian and his AI assistant can see them. Files are deleted 60 days after your ticket closes, and your name, email and messages a year after. To have them deleted sooner, say so in a reply on your ticket page.</p>
   </section>
+
+  <section id="done" class="card" aria-labelledby="success-h" hidden></section>
 
   <p id="status" class="status" role="status" aria-live="polite"></p>
 </main>

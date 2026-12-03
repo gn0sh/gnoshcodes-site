@@ -9,7 +9,21 @@ import {
   todayInChicago,
   addDays,
 } from "./validate.js";
-import { createGate, loadSession, SESSION_CODES } from "./gate.js";
+import { createGate, loadSession, clearSession, SESSION_CODES } from "./gate.js";
+import { checkModelFile, fileErrorText } from "./upload.js";
+import { shrinkPhoto } from "./shrink.js";
+import {
+  sendRequest,
+  submitErrorText,
+  renderSuccess,
+  saveDone,
+  loadDone,
+  DONE_KEY,
+  minFillWait,
+  MIN_FILL_MS,
+} from "./submit.js";
+
+export { minFillWait, MIN_FILL_MS };
 
 // Order the error summary follows: the order of the fields on the page.
 export const FIELD_ORDER = [
@@ -34,7 +48,6 @@ export const FIELD_TARGET = {
   colors: "f-color-any",
 };
 
-export const MIN_FILL_MS = 15000;
 
 // Server or client `fields` map → ordered list for the summary and inline messages.
 // Fields the page doesn't know (a newer server) still get a line, so nothing is silently dropped.
@@ -58,12 +71,9 @@ export function formErrorText(error) {
     case "BOT_CHECK":
       return "Please check your request and try again in a moment.";
     case "RATE_LIMITED":
-      // scope "email": one ticket per email address per day. Any other or unknown scope reads as "day" (§6).
-      return error.scope === "email"
-        ? "There's already a request from this email today. Please try again tomorrow, or reply on your ticket page."
-        : "The desk is busy today. Please try again tomorrow.";
     case "UPLOAD_INCOMPLETE":
-      return "One of your files didn't finish uploading. Please add it again.";
+      // scope "email": one ticket per email address per day. Any other or unknown scope reads as "day" (§6).
+      return submitErrorText(error);
     case "INTERNAL":
       return `Something went wrong${error.ref ? ` (ref ${error.ref})` : ""}. Please try again.`;
     case "NETWORK":
@@ -72,12 +82,6 @@ export function formErrorText(error) {
     default:
       return "Something went wrong. Please try again.";
   }
-}
-
-// How long to hold a submit so it lands at least 15 s after the PIN (the server enforces this; §7).
-export function minFillWait(unlockedAt, now = Date.now()) {
-  if (!unlockedAt) return 0;
-  return Math.max(0, unlockedAt + MIN_FILL_MS - now);
 }
 
 // ---- page wiring (browser only) ----
@@ -121,12 +125,10 @@ function readRaw(form) {
   };
 }
 
-// The hook task F5 replaces: send the request, show the ticket. Returns the §6 envelope.
-let submitHandler = async function notWiredYet() {
-  return { ok: false, error: { code: "NOT_WIRED", message: "" } };
-};
-export function setSubmitHandler(fn) {
-  submitHandler = fn;
+export function formatBytes(n) {
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+  if (n >= 1024) return Math.round(n / 1024) + " KB";
+  return n + " bytes";
 }
 
 function init() {
@@ -234,7 +236,7 @@ function init() {
     gate.ask(reason);
   }
 
-  // What the page does with an error from submit (and, later, uploads). Exported via the hook below.
+  // What the page does with an error from submit or an upload.
   function handleError(error) {
     if (SESSION_CODES.has(error.code)) {
       askAgain("Your session ended. Enter the PIN again and we'll carry on. What you typed is kept.");
@@ -247,13 +249,166 @@ function init() {
     showFormError(formErrorText(error));
   }
 
+  // ---- files (task F4): one model file, up to 3 photos; photos are shrunk as soon as they are picked ----
+  let model = null; // { role, blob, name, uploadId, uploadedWith, resume, error, ui }
+  const photos = [];
+  let preparing = 0;
+
+  function fileItem(entry, onRemove) {
+    const li = el("li", { class: "file" });
+    const name = el("span", { class: "file-name" }, entry.name);
+    const size = el("span", { class: "file-size" }, formatBytes(entry.blob.size));
+    const bar = el("progress", { max: "1", value: entry.uploadId ? "1" : "0", "aria-label": "Upload of " + entry.name });
+    const remove = el("button", { type: "button", class: "btn btn-quiet btn-small", "aria-label": "Remove " + entry.name }, "Remove");
+    remove.addEventListener("click", () => {
+      if (sending) return;
+      onRemove();
+    });
+    li.append(name, size, bar, remove);
+    entry.ui = { li, bar, remove };
+    return li;
+  }
+
+  function renderFiles() {
+    const ml = $("model-list");
+    ml.textContent = "";
+    if (model) {
+      ml.append(
+        fileItem(model, () => {
+          model = null;
+          renderFiles();
+          status.textContent = "Model file removed.";
+          $("f-model").focus();
+        }),
+      );
+    }
+    const pl = $("photo-list");
+    pl.textContent = "";
+    photos.forEach((p, i) => {
+      pl.append(
+        fileItem(p, () => {
+          photos.splice(i, 1);
+          renderFiles();
+          status.textContent = "Photo removed.";
+          $("f-photos").focus();
+        }),
+      );
+    });
+    $("f-photos").disabled = photos.length >= LIMITS.maxPhotos;
+    $("h-photos-left").textContent =
+      photos.length >= LIMITS.maxPhotos ? "That's 3 photos, the most one request can take." : "";
+  }
+
+  function fileError(field, text) {
+    const holder = $("e-" + field);
+    holder.textContent = text || "";
+    holder.hidden = !text;
+    if (text) $("f-" + field).setAttribute("aria-invalid", "true");
+    else $("f-" + field).removeAttribute("aria-invalid");
+  }
+
+  $("f-model").addEventListener("change", (ev) => {
+    const input = ev.target;
+    const file = input.files && input.files[0];
+    input.value = "";
+    if (!file) return;
+    const code = checkModelFile(file.name, file.size);
+    if (code) {
+      fileError("model", fileErrorText({ code }, "model"));
+      return;
+    }
+    fileError("model", "");
+    model = { role: "model", blob: file, name: file.name };
+    renderFiles();
+    status.textContent = "Model file added: " + file.name;
+  });
+
+  $("f-photos").addEventListener("change", async (ev) => {
+    const input = ev.target;
+    const picked = Array.from(input.files || []);
+    input.value = "";
+    if (!picked.length) return;
+    fileError("photos", "");
+    const room = LIMITS.maxPhotos - photos.length - preparing;
+    const take = picked.slice(0, Math.max(0, room));
+    const problems = [];
+    if (picked.length > take.length) problems.push("Only 3 photos fit, so we kept the first ones.");
+    preparing += take.length;
+    sendBtn.disabled = true;
+    status.textContent = take.length > 1 ? "Getting your photos ready…" : "Getting your photo ready…";
+    for (const file of take) {
+      try {
+        const out = await shrinkPhoto(file);
+        photos.push({ role: "photo", blob: out.blob, name: out.name });
+      } catch (e) {
+        problems.push(file.name + ": " + fileErrorText({ code: e.code || "PHOTO_DECODE" }, "photo"));
+      } finally {
+        preparing--;
+      }
+    }
+    sendBtn.disabled = preparing > 0;
+    renderFiles();
+    status.textContent = photos.length ? `${photos.length} of 3 photos ready.` : "";
+    if (problems.length) fileError("photos", problems.join(" "));
+  });
+
+  function setSendingUi(on) {
+    sending = on;
+    sendBtn.disabled = on;
+    if (on) sendBtn.setAttribute("aria-busy", "true");
+    else sendBtn.removeAttribute("aria-busy");
+    for (const f of [model, ...photos]) if (f && f.ui) f.ui.remove.disabled = on;
+    $("f-model").disabled = on;
+    $("f-photos").disabled = on || photos.length >= LIMITS.maxPhotos;
+  }
+
+  // ---- success screen (task F5) ----
+  function showDone(done) {
+    requestSection.hidden = true;
+    $("gate").hidden = true;
+    const box = $("done");
+    box.textContent = "";
+    box.append(renderSuccess(done, done.email, document));
+    const again = el("button", { type: "button", class: "btn btn-quiet", id: "start-over" }, "Ask for another print");
+    again.addEventListener("click", () => {
+      try {
+        sessionStorage.removeItem(DONE_KEY);
+      } catch {
+        /* ignore */
+      }
+      clearSession();
+      location.reload();
+    });
+    const p = el("p");
+    p.append(again);
+    box.append(p);
+    box.hidden = false;
+    $("copy-link").addEventListener("click", async () => {
+      const field = $("ticket-link");
+      const msg = $("copy-msg");
+      try {
+        await navigator.clipboard.writeText(field.value);
+        msg.textContent = "Link copied.";
+      } catch {
+        field.focus();
+        field.select();
+        msg.textContent = "Your link is selected. Copy it with your device's copy command.";
+      }
+    });
+    $("success-h").focus();
+  }
+
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    if (sending) return;
+    if (sending || preparing > 0) return;
     clearErrors();
     status.textContent = "";
     const req = normalizeRequest(readRaw(form));
-    const check = validateRequest(req, { today: todayInChicago() });
+    const check = validateRequest(req, {
+      today: todayInChicago(),
+      modelUploads: model ? 1 : 0,
+      photoUploads: photos.length,
+    });
     if (!check.ok) {
       showFieldErrors(check.fields);
       return;
@@ -263,31 +418,50 @@ function init() {
       askAgain("Your session ended. Enter the PIN again and we'll carry on. What you typed is kept.");
       return;
     }
-    sending = true;
-    sendBtn.disabled = true;
-    sendBtn.setAttribute("aria-busy", "true");
+    setSendingUi(true);
+    let res;
     try {
-      const wait = minFillWait(session.unlockedAt);
-      if (wait > 0) {
-        status.textContent = "Sending…";
-        await new Promise((r) => setTimeout(r, wait));
-      }
-      const res = await submitHandler(req, session, { hp: $("form-hp").value });
-      if (res && !res.ok) {
-        if (res.error.code === "NOT_WIRED") {
-          status.textContent = "Your request looks complete. Sending isn't switched on in this build yet.";
-        } else {
-          handleError(res.error);
-        }
-      }
+      res = await sendRequest({
+        req,
+        session,
+        hp: $("form-hp").value,
+        files: [model, ...photos].filter(Boolean),
+        onStatus(text, entry, fraction) {
+          if (text) status.textContent = text;
+          if (entry && entry.ui && fraction !== undefined) entry.ui.bar.value = fraction;
+        },
+      });
     } finally {
-      sending = false;
-      sendBtn.disabled = false;
-      sendBtn.removeAttribute("aria-busy");
+      setSendingUi(false);
     }
+    status.textContent = "";
+    if (res.ok) {
+      try {
+        saveDone(res.data, req.email, session.session, sessionStorage);
+      } catch {
+        /* ignore */
+      }
+      showDone({ ...res.data, email: req.email });
+      return;
+    }
+    if (res.error.code === "FILES") {
+      const f = res.error.file;
+      fileError(f.role === "model" ? "model" : "photos", f.error);
+      showFormError(f.error);
+      return;
+    }
+    handleError(res.error);
   });
 
-  if (loadSession()) {
+  let done = null;
+  try {
+    done = loadDone(sessionStorage);
+  } catch {
+    done = null;
+  }
+  if (done) {
+    showDone(done);
+  } else if (loadSession()) {
     $("gate").hidden = true;
     requestSection.hidden = false;
   } else {

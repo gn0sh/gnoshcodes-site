@@ -16,7 +16,7 @@ test("server VALIDATION fields map to page fields in page order, unknown ones ke
 });
 
 test("every summary target and error holder exists in index.html", () => {
-  const fields = ["kind", "title", "modelLink", "colors", "colorNote", "quantity", "size", "needBy", "notes", "name", "email"];
+  const fields = ["kind", "title", "modelLink", "model", "photos", "colors", "colorNote", "quantity", "size", "needBy", "notes", "name", "email"];
   const list = form.collectErrors(Object.fromEntries(fields.map((f) => [f, "invalid"])));
   for (const e of list) {
     assert.match(html, new RegExp(`id="${e.target}"`), e.target);
@@ -31,8 +31,8 @@ test("every form control has a label (for=id) and every error holder is referenc
   for (const m of html.matchAll(/id="(e-[^"]+)"/g)) assert.match(html, new RegExp(`aria-describedby="[^"]*\\b${m[1]}\\b`), m[1]);
 });
 
-test("form has all AC-4 fields except files (task F4) and the honeypot", () => {
-  for (const name of ["kind", "title", "modelLink", "colors", "colorNote", "quantity", "size", "needBy", "notes", "name", "email", "website"]) {
+test("form has all AC-4 fields, including the model file and photos, and the honeypot", () => {
+  for (const name of ["modelFile", "photoFiles", "kind", "title", "modelLink", "colors", "colorNote", "quantity", "size", "needBy", "notes", "name", "email", "website"]) {
     assert.match(html, new RegExp(`name="${name}"`), name);
   }
   assert.equal((html.match(/name="kind"/g) || []).length, 4);
@@ -41,7 +41,7 @@ test("form has all AC-4 fields except files (task F4) and the honeypot", () => {
 test("non-field submit errors have plain words", () => {
   assert.match(form.formErrorText({ code: "BOT_CHECK" }), /try again in a moment/);
   assert.match(form.formErrorText({ code: "RATE_LIMITED", scope: "day" }), /desk is busy today/);
-  assert.match(form.formErrorText({ code: "RATE_LIMITED", scope: "email" }), /already a request from this email/);
+  assert.match(form.formErrorText({ code: "RATE_LIMITED", scope: "email" }), /You already sent a request today with this email/);
   assert.match(form.formErrorText({ code: "RATE_LIMITED", scope: "something-new" }), /desk is busy today/);
   assert.match(form.formErrorText({ code: "INTERNAL", ref: "x1" }), /ref x1/);
   assert.match(form.formErrorText({ code: "WHATEVER" }), /went wrong/);
