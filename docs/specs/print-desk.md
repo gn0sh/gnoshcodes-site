@@ -42,7 +42,7 @@ Form
   clear) until Brian lists his filaments. Below the form a privacy line reads: "We keep your name, email, request and
   files to handle your print. Brian and his AI assistant can see them. Files are deleted 60 days after your ticket
   closes, and your name, email and messages a year after. To have them deleted sooner, say so in a reply on your
-  ticket page." 
+  ticket page."
 - **AC-5** Photos are shrunk in the browser to about 2 MB or less (JPEG, long side at most 2560 px) before upload;
   the server refuses a photo over 2.5 MB or one that is not a JPEG by its first bytes.
 - **AC-6** The server refuses a model file over 25 MB (26,214,400 bytes), with a wrong extension, or whose first
