@@ -102,6 +102,17 @@ test('appending onto the last row grows the tab by 500 formatted rows first, lea
   assert.equal(log.getRange(log.getLastRow() + 1, 1).getNumberFormat(), '@');
 });
 
+test('before an append, every time cell of the target row is made @, not just the first', () => {
+  const h = fresh();
+  const outbox = h.sheet('outbox');
+  const r = outbox.getLastRow() + 1;
+  assert.equal(outbox.getRange(r, headerCol(outbox, 'created_at')).getNumberFormat(), '@');
+  outbox.getRange(r, headerCol(outbox, 'sent_at')).setNumberFormat('General');
+  h.run("requireTable_('outbox').append({ id: 'x1', created_at: cellTime_(), kind: 'lockout', status: 'sent', sent_at: cellTime_() })");
+  assert.equal(outbox.getRange(r, headerCol(outbox, 'sent_at')).getNumberFormat(), '@');
+  assert.match(h.rows('outbox')[0].sent_at, ISO, 'stays text (a General cell would have parsed it into a Date)');
+});
+
 test('cellDate_ reads ISO text and legacy Date cells; blank and other text read as null', () => {
   const h = createHarness();
   const ms = Date.UTC(2026, 11, 4, 6, 53, 31, 123);

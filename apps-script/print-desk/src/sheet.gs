@@ -41,8 +41,8 @@ function ensureTextCell_(range) {
 
 /**
  * Before appendRow: the row it will land on gets its time cells formatted as text. On or past the last row, the tab
- * first grows by 500 formatted rows (formatTab_), so a concurrent append still lands on a formatted row. One format
- * read per append once setup has run.
+ * first grows by 500 formatted rows (formatTab_), so a concurrent append still lands on a formatted row. One read of
+ * the row's formats per append; every time cell that isn't '@' is set.
  */
 function prepareAppend_(sheet, name, cols) {
   const times = (TIME_COLUMNS[name] || []).filter(function (h) {
@@ -54,9 +54,13 @@ function prepareAppend_(sheet, name, cols) {
     sheet.insertRowsAfter(sheet.getMaxRows(), 500);
     formatTab_(sheet, name);
   }
-  if (sheet.getRange(r, cols[times[0]]).getNumberFormat() === '@') return;
+  let width = 0;
   times.forEach(function (h) {
-    sheet.getRange(r, cols[h]).setNumberFormat('@');
+    if (cols[h] > width) width = cols[h];
+  });
+  const formats = sheet.getRange(r, 1, 1, width).getNumberFormats()[0];
+  times.forEach(function (h) {
+    if (formats[cols[h] - 1] !== '@') sheet.getRange(r, cols[h]).setNumberFormat('@');
   });
 }
 

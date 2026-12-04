@@ -148,6 +148,9 @@ export class FakeRange {
   getNumberFormat() {
     return this._sheet._formatAt(this._row, this._col);
   }
+  getNumberFormats() {
+    return this._cells((r, c) => this._sheet._formatAt(r, c));
+  }
   setDataValidation(rule) {
     this._sheet.validations.set(this._key(), rule === null ? null : rule);
     return this;
