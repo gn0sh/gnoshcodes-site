@@ -74,6 +74,36 @@ test('running setup twice changes nothing the second time', () => {
   assert.equal(h.rows('log')[0].code, 'SETUP');
 });
 
+test("setup sets the Sheet's time zone to the script's when they differ, once, and records it", () => {
+  const h = createHarness();
+  assert.equal(h.ss.getSpreadsheetTimeZone(), 'America/Los_Angeles', 'a new Sheet starts in its creator default');
+  h.fn('setup')();
+  assert.equal(h.ss.getSpreadsheetTimeZone(), 'America/Chicago');
+  assert.match(h.rows('log')[0].detail, /Sheet time zone America\/Los_Angeles -> America\/Chicago/);
+  let sets = 0;
+  const set = h.ss.setSpreadsheetTimeZone.bind(h.ss);
+  h.ss.setSpreadsheetTimeZone = (tz) => {
+    sets += 1;
+    set(tz);
+  };
+  assert.equal(h.fn('setup')(), 0);
+  assert.equal(sets, 0, 'second run does not set it again');
+});
+
+test('setup leaves the Sheet time zone alone, with no change entry, when it already matches', () => {
+  const h = createHarness({ sheetTimeZone: 'America/Chicago' });
+  let sets = 0;
+  const set = h.ss.setSpreadsheetTimeZone.bind(h.ss);
+  h.ss.setSpreadsheetTimeZone = (tz) => {
+    sets += 1;
+    set(tz);
+  };
+  h.fn('setup')();
+  assert.equal(sets, 0);
+  assert.equal(h.ss.getSpreadsheetTimeZone(), 'America/Chicago');
+  assert.doesNotMatch(h.rows('log')[0].detail, /time zone/);
+});
+
 test('setup creates secrets and counters once and never touches the PIN', () => {
   const h = fresh();
   const p = Object.fromEntries(h.props.store);

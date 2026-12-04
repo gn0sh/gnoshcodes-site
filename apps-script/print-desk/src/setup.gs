@@ -13,6 +13,7 @@ function setup() {
     throw new Error('Run setup from the Apps Script project of the "Print Desk inbox" Sheet (Extensions > Apps Script).');
   }
   const changes = [];
+  ensureTimeZone_(ss, changes);
   Object.keys(SHEET_SCHEMA).forEach(function (name) {
     ensureTab_(ss, name, changes);
   });
@@ -22,6 +23,20 @@ function setup() {
   if (changes.length) logEvent_({ level: 'info', action: 'setup', code: 'SETUP', detail: changes.join('; ') });
   console.log(changes.length ? 'Setup changed: ' + changes.join('; ') : 'Setup: everything was already in place.');
   return changes.length;
+}
+
+/**
+ * The Sheet's own time zone must be the script's (America/Chicago). A new Sheet gets its creator's default
+ * (America/Los_Angeles for the setup script's Sheet), and with the two different every Date the desk writes to the
+ * Sheet and reads back (created_at, sent_at, sys_closed_at, ...) came back hours off. First, so this run's cells
+ * are written in the right zone.
+ */
+function ensureTimeZone_(ss, changes) {
+  const tz = Session.getScriptTimeZone();
+  const was = ss.getSpreadsheetTimeZone();
+  if (was === tz) return;
+  ss.setSpreadsheetTimeZone(tz);
+  changes.push('Sheet time zone ' + was + ' -> ' + tz);
 }
 
 /** Creates the tab if missing, writes or completes its headers, and (re)applies formats and validation. */

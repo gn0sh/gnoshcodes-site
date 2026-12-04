@@ -8,6 +8,8 @@
 // - getRange with 0 rows/columns throws, as in Apps Script; appendRow goes after getLastRow().
 // - insertCheckboxes() fills FALSE values (so it moves getLastRow), as in Sheets; a checkbox data validation
 //   on empty cells does not.
+// - the Spreadsheet has its own time zone (get/setSpreadsheetTimeZone), America/Los_Angeles by default like a Sheet
+//   the setup script creates; Date cells are stored as Date objects, so no time zone skew is modelled.
 
 const DANGEROUS_START = /^[=+\-@\t\r]/;
 const NUMERIC = /^-?\d+(\.\d+)?$/;
@@ -428,8 +430,9 @@ class ValidationBuilder {
 }
 
 export class FakeSpreadsheet {
-  constructor(name) {
+  constructor(name, timeZone = 'America/Los_Angeles') {
     this.name = name;
+    this.timeZone = timeZone;
     this.id = 'fake-spreadsheet-id';
     this.sheets = [];
     this.nextSheetId = 0;
@@ -444,6 +447,13 @@ export class FakeSpreadsheet {
   }
   getUrl() {
     return `https://docs.google.com/spreadsheets/d/${this.id}/edit`;
+  }
+  getSpreadsheetTimeZone() {
+    return this.timeZone;
+  }
+  setSpreadsheetTimeZone(timeZone) {
+    if (typeof timeZone !== 'string' || !timeZone) throw new Error('Invalid argument: timezone');
+    this.timeZone = timeZone;
   }
   getSheets() {
     return this.sheets.slice();
@@ -470,8 +480,8 @@ export class FakeSpreadsheet {
   }
 }
 
-export function createSpreadsheetApp({ name = 'Print Desk inbox' } = {}) {
-  const ss = new FakeSpreadsheet(name);
+export function createSpreadsheetApp({ name = 'Print Desk inbox', timeZone } = {}) {
+  const ss = new FakeSpreadsheet(name, timeZone);
   const ui = new FakeUi();
   const app = {
     getActiveSpreadsheet: () => ss,

@@ -117,7 +117,8 @@ Code finds columns **by header name** (row 1) on every run, so columns may be mo
 header makes the affected step log `SHEET_SCHEMA` and do nothing (fail safe). Columns prefixed `sys_` belong to the
 script; humans don't edit them. `setup()` writes these headers in this order. Every column the app
 writes as text gets number format `@` (plain text) and every string the app writes is escaped (§13), whoever wrote it
-first. **Owner** below means Brian in the Sheets UI. The Lead only reads (§12.4, ADR 0002); where the tables below
+first. `setup()` also sets the Sheet's own time zone (File > Settings) to the script's, America/Chicago: with the two
+different, Dates the desk wrote and read back came back hours off (live, 2026-12-04). **Owner** below means Brian in the Sheets UI. The Lead only reads (§12.4, ADR 0002); where the tables below
 say "Lead" as a writer, that was the pre-ADR 0002 design: in v1 it writes nothing.
 
 **`tickets`** (one row per ticket; the web app writes whole rows only on create, then single cells)
