@@ -14,10 +14,10 @@ function setup() {
   }
   const changes = [];
   // Evidence, before and after the zone change. The tabs (and their one-time move of Date cells to text) go first,
-  // so legacy cells are read under the zone the "before" check just measured.
-  checkTimeZoneRoundTrip_(ss, 'before');
+  // so legacy cells are read under the zone the "before" check just measured, and corrected by that skew.
+  const skewMs = checkTimeZoneRoundTrip_(ss, 'before');
   Object.keys(SHEET_SCHEMA).forEach(function (name) {
-    ensureTab_(ss, name, changes);
+    ensureTab_(ss, name, changes, skewMs);
   });
   try {
     ensureTimeZone_(ss, changes);
@@ -50,11 +50,12 @@ function ensureTimeZone_(ss, changes) {
  * Evidence on how Sheets converts Dates (2026-12-04): writes the time as a Date to the spare cell right of the log
  * headers, reads it back, clears the cell and logs TZ_CHECK "<phase> sheet <tz> script <tz> skew_min <n>" (n = read -
  * written, in minutes; 0 when a Date survives the Sheet). Not a change, so setup still counts 0 on a re-run.
- * Never throws: a problem is TZ_CHECK_FAIL.
+ * Returns the skew in ms (whole minutes), or null when it couldn't be measured. Never throws: a problem is TZ_CHECK_FAIL.
  */
 function checkTimeZoneRoundTrip_(ss, phase) {
   const fail = function (detail) {
     logEvent_({ level: 'warn', action: 'setup', code: 'TZ_CHECK_FAIL', detail: phase + ': ' + detail });
+    return null;
   };
   try {
     const sheet = ss.getSheetByName('log');
@@ -79,13 +80,14 @@ function checkTimeZoneRoundTrip_(ss, phase) {
       code: 'TZ_CHECK',
       detail: phase + ' sheet ' + ss.getSpreadsheetTimeZone() + ' script ' + Session.getScriptTimeZone() + ' skew_min ' + skew,
     });
+    return skew * 60000;
   } catch (err) {
-    fail(String((err && err.message) || err).slice(0, 160) + '; cell may remain');
+    return fail(String((err && err.message) || err).slice(0, 160) + '; cell may remain');
   }
 }
 
 /** Creates the tab if missing, writes or completes its headers, and (re)applies formats and validation. */
-function ensureTab_(ss, name, changes) {
+function ensureTab_(ss, name, changes, skewMs) {
   let sheet = ss.getSheetByName(name);
   if (!sheet) {
     sheet = ss.insertSheet(name);
@@ -106,32 +108,49 @@ function ensureTab_(ss, name, changes) {
       changes.push(name + ' added headers ' + missing.join(', '));
     }
   }
-  migrateTimeCells_(sheet, name, changes);
+  migrateTimeCells_(sheet, name, changes, skewMs === undefined ? null : skewMs);
   formatTab_(sheet, name);
 }
 
 /**
- * One-time move to text times (§5.2): each Date cell in a time column (written before 2026-12-04) becomes the instant
- * Sheets returns for it now, as ISO text in a '@' cell, before the column is formatted '@'. Later runs find no Dates.
+ * One-time move to text times (§5.2): Date cells in a time column (written before 2026-12-04) become ISO text in '@'
+ * cells, corrected by the "before" TZ_CHECK skew (true instant = read - skew; null = not measured, kept as read).
+ * A column with no Dates costs one read and no lock. Otherwise, under the script lock so no desk write lands between
+ * the read and the write: read the column once, convert, write it once. Lock busy: MIGRATE_SKIPPED, and the next
+ * setup run finishes it (cellDate_ reads the Date cells meanwhile).
  */
-function migrateTimeCells_(sheet, name, changes) {
+function migrateTimeCells_(sheet, name, changes, skewMs) {
   const cols = headerMap_(sheet);
-  const last = sheet.getLastRow();
-  if (last < 2) return;
-  (TIME_COLUMNS[name] || []).forEach(function (h) {
-    if (!cols[h]) return;
-    const values = sheet.getRange(2, cols[h], last - 1, 1).getValues();
-    let moved = 0;
-    values.forEach(function (row, i) {
-      if (!isDate_(row[0])) return;
-      const cell = sheet.getRange(i + 2, cols[h]);
-      const v = cell.getValue(); // re-read: the desk may have written this cell since
-      if (!isDate_(v)) return;
-      cell.setNumberFormat('@');
-      cell.setValue(cellTime_(v));
-      moved += 1;
+  const hasDates = function (values) {
+    return values.some(function (row) {
+      return isDate_(row[0]);
     });
-    if (moved) changes.push(name + '.' + h + ' ' + moved + ' dates to text');
+  };
+  (TIME_COLUMNS[name] || []).forEach(function (h) {
+    if (!cols[h] || sheet.getLastRow() < 2) return;
+    if (!hasDates(sheet.getRange(2, cols[h], sheet.getLastRow() - 1, 1).getValues())) return;
+    try {
+      withScriptLock_(function () {
+        const range = sheet.getRange(2, cols[h], sheet.getLastRow() - 1, 1);
+        let moved = 0;
+        const out = range.getValues().map(function (row) {
+          const v = row[0];
+          if (!isDate_(v)) return [v];
+          moved += 1;
+          return [cellTime_(skewMs === null ? v : new Date(v.getTime() - skewMs))];
+        });
+        if (!moved) return;
+        range.setNumberFormat('@');
+        range.setValues(out);
+        changes.push(
+          name + '.' + h + ' ' + moved + ' dates to text (' +
+            (skewMs === null ? 'skew not measured, kept as read' : 'corrected by skew_min ' + skewMs / 60000) + ')',
+        );
+      });
+    } catch (err) {
+      if (!isDeskError_(err) || err.deskCode !== 'BUSY') throw err;
+      logEvent_({ level: 'warn', action: 'setup', code: 'MIGRATE_SKIPPED', detail: name + '.' + h + ' busy; the next setup run moves it' });
+    }
   });
 }
 

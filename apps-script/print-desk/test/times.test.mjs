@@ -90,10 +90,10 @@ test('a time cell someone set back to General is made @ before the desk writes t
   assert.equal(h.rows('tickets')[0].sys_status_changed_at, new Date(h.clock.now()).toISOString());
 });
 
-test('appending past the last row grows the tab by 500 formatted rows first (the time stays text)', () => {
+test('appending onto the last row grows the tab by 500 formatted rows first, leaving slack (the time stays text)', () => {
   const h = fresh();
   const log = h.sheet('log');
-  log.maxRows = log.getLastRow();
+  log.maxRows = log.getLastRow() + 1; // the next append would land on the very last row
   h.run("logEvent_({ level: 'info', action: 'test', code: 'FULL_TAB' })");
   const last = h.rows('log').at(-1);
   assert.equal(last.code, 'FULL_TAB');
@@ -137,8 +137,60 @@ test('setup moves legacy Date cells in time columns to ISO text once, and record
   assert.equal(row.created_at, '2026-12-04T06:53:31.000Z');
   assert.equal(row.sent_at, '2026-12-04T06:53:33.000Z');
   assert.equal(outbox.getRange(2, headerCol(outbox, 'created_at')).getNumberFormat(), '@');
-  assert.match(h.rows('log').findLast((r) => r.code === 'SETUP').detail, /outbox\.created_at 1 dates to text; outbox\.sent_at 1 dates to text/);
+  assert.match(h.rows('log').findLast((r) => r.code === 'SETUP').detail, /outbox\.created_at 1 dates to text \(corrected by skew_min 0\); outbox\.sent_at 1 dates to text \(corrected by skew_min 0\)/);
   assert.equal(h.fn('setup')(), 0, 'a second run finds no Dates');
+});
+
+/** A legacy outbox row whose time cells hold Dates in General cells, as the live Sheet had them. */
+function legacyOutboxRow(h, at) {
+  h.apiAppend('outbox', { id: 'abc', created_at: new Date(at), kind: 'lockout', status: 'sent', sent_at: new Date(at + 2000) });
+  const outbox = h.sheet('outbox');
+  outbox.getRange(2, 1, 1, outbox.getLastColumn()).setNumberFormat('General');
+}
+
+test('the move to text corrects legacy Dates by the skew the before check measured (8 h early -> the true time)', () => {
+  const h = createHarness({ sheetReadSkewMs: -8 * HOUR });
+  h.fn('setup')();
+  const at = Date.UTC(2026, 11, 4, 6, 53, 31, 0);
+  legacyOutboxRow(h, at);
+  h.lock.state.acquisitions = 0;
+  h.fn('setup')();
+  assert.equal(h.rows('outbox')[0].created_at, '2026-12-04T06:53:31.000Z', 'read 8 h early, written back at the true time');
+  assert.equal(h.rows('outbox')[0].sent_at, '2026-12-04T06:53:33.000Z');
+  assert.match(h.rows('log').findLast((r) => r.code === 'SETUP').detail, /outbox\.created_at 1 dates to text \(corrected by skew_min -480\)/);
+  assert.ok(h.lock.state.acquisitions >= 2, 'each migrated column ran under the script lock');
+});
+
+test('the move to text keeps Dates as read when the before check could not measure the skew', () => {
+  const h = createHarness({ sheetReadSkewMs: -8 * HOUR });
+  h.fn('setup')();
+  const at = Date.UTC(2026, 11, 4, 6, 53, 31, 0);
+  legacyOutboxRow(h, at);
+  const log = h.sheet('log');
+  const spare = log.getLastColumn() + 1;
+  const getRange = log.getRange.bind(log);
+  log.getRange = (row, col, ...rest) => {
+    if (row === 1 && col === spare && !rest.length) throw new Error('Service Spreadsheets failed');
+    return getRange(row, col, ...rest);
+  };
+  h.fn('setup')();
+  assert.equal(h.rows('outbox')[0].created_at, '2026-12-03T22:53:31.000Z', 'uncorrected: as Sheets returned it');
+  assert.match(h.rows('log').findLast((r) => r.code === 'SETUP').detail, /\(skew not measured, kept as read\)/);
+});
+
+test('the move to text skips a column when the script lock is busy (MIGRATE_SKIPPED); the next setup finishes it', () => {
+  const h = createHarness();
+  h.fn('setup')();
+  const at = Date.UTC(2026, 11, 4, 6, 53, 31, 0);
+  legacyOutboxRow(h, at);
+  h.lock.state.busyQueue = [true]; // the first lock taken is outbox.created_at's
+  h.fn('setup')();
+  const isDateCell = (v) => Object.prototype.toString.call(v) === '[object Date]';
+  assert.ok(isDateCell(h.rows('outbox')[0].created_at), 'left as a Date (still read by cellDate_)');
+  assert.equal(h.rows('outbox')[0].sent_at, '2026-12-04T06:53:33.000Z', 'the next column still moved');
+  assert.match(h.rows('log').find((r) => r.code === 'MIGRATE_SKIPPED').detail, /^outbox\.created_at busy/);
+  h.fn('setup')();
+  assert.equal(h.rows('outbox')[0].created_at, '2026-12-04T06:53:31.000Z');
 });
 
 test('outbox claim staleness reads ISO text: 5 minutes old is held, 11 minutes old is claimable', () => {

@@ -72,9 +72,10 @@ yet. To fix it: in the Apps Script editor's left bar, click **Services +**, pick
     it into the desk page.
 
 When the team sends a new version this way: paste the new `dist/Code.gs` over the old one (steps 4-5), paste the new
-[`appsscript.json`](appsscript.json) over the old one (step 7), save (step 8), run **setup** again (it changes
-nothing that is already set up), then **Deploy > Manage deployments**, click the pencil, set **Version: New
-version**, click **Deploy**. The URL stays the same.
+[`appsscript.json`](appsscript.json) over the old one (step 7), save (step 8), then **Deploy > Manage deployments**,
+click the pencil, set **Version: New version**, click **Deploy** (the URL stays the same). Only then, in the Sheet,
+click **Print desk > Set up the desk** (it changes nothing that is already set up). Deploy first, so the web app
+already runs the new code when setup updates the Sheet. The one-click setup script does it in this order too.
 
 </details>
 
@@ -102,7 +103,8 @@ version**, click **Deploy**. The URL stays the same.
 
 ## Running the desk day to day (you, in the Sheet)
 The `tickets` tab has one row per request. Columns starting with `sys_` belong to the script: don't edit them, and
-never rename or delete a column header.
+never rename or delete a column header. Times in the Sheet (`created_at`, `sent_at`, `at`, ...) are UTC text, 6 hours
+ahead of Central time (5 in summer): `2026-12-04T18:00:00.000Z` is noon in Clarksville.
 1. **Change a status:** pick it from the `status` dropdown. The requester gets one email when it becomes
    **printing** and one when it becomes **ready** (never twice). Other statuses send nothing.
 2. **Pickup note and cost:** type them in `ready_note` (up to 500 characters) and `filament_cost` (up to 80, e.g.

@@ -132,6 +132,25 @@ entry), formats the columns `@`, and writes make the target cell `@` first if it
 (`isoUtc_`, seconds) is unchanged. `setup()` still aligns the Sheet's time zone with the script's (display, `NOW()`)
 and logs `TZ_CHECK` (a Date round trip through a spare log cell, before and after) as evidence of the skew.
 
+**Invariant:** every Sheet timestamp is ISO UTC text written by `cellTime_` into a `@` cell and read only via
+`cellDate_`. Sites (2026-12-04):
+- *Writes (`cellTime_`):* `queueMail_` (outbox `created_at`); `sendOutboxRow_` and `claimOutboxRow_` (`sent_at`);
+  `markDeskReplyEmailed_` (`messages.sys_emailed_at`, `tickets.last_activity_at`); `sanitizeLogEntry_` (log `at`);
+  `actionSubmit_` (`created_at`, `last_activity_at`, `sys_status_changed_at`); `actionTicketReply_`
+  (`messages.created_at`, `tickets.last_activity_at`); tick status step in `triggers.gs` (`sys_status_changed_at`,
+  `last_activity_at`, `sys_closed_at`); tick message pick-up (`messages.created_at`); daily purge
+  (`sys_files_purged_at`); `markDigestSent_` (`sys_owner_notified_at`, `messages.sys_emailed_at`); `upload.start` in
+  `uploads.gs` (`uploads.created_at`). Guards in `sheet.gs`: `cellValue_` turns any Date bound for a time column into
+  text; `setByKey`/`setCell` make the cell `@` first (`ensureTextCell_`); `append` and `logEvent_` format the next row
+  first and grow a full tab (`prepareAppend_`). `setup()`: `formatTab_` (columns `@`), `migrateTimeCells_` (legacy
+  Dates to text, under the lock, corrected by the "before" `TZ_CHECK` skew).
+- *Reads (`cellDate_`):* `renderOwnerMail_` (lockout/sharing/storage time); `outboxClaimable_` (claim staleness);
+  `actionSubmit_` same-email-today limit and `actionTicketReply_` per-ticket-today limit; `ticketView_` (`createdAt`,
+  `statusChangedAt`); `visibleMessages_` and the reply result (message `at`); `collectDigest_` (drafts, stuck uploads,
+  log `at`); `closedLongAgo_` (links.gs); `dailyPurgeClosed_`, `dailyPurgeStaging_`, `dailyRetentionReminder_`,
+  `dailyTrim_` (log and outbox), `isStaleStagingUpload_`; tick's `sys_closed_at` check. Presence-only checks
+  (`String(x) !== ''`) need no parse. `need_by` is not a timestamp: it is the requester's `yyyy-mm-dd` text.
+
 **`tickets`** (one row per ticket; the web app writes whole rows only on create, then single cells)
 | # | Header | Type | Written by | Notes |
 |---|---|---|---|---|
