@@ -2128,6 +2128,7 @@ function setup() {
   Object.keys(SHEET_SCHEMA).forEach(function (name) {
     ensureTab_(ss, name, changes);
   });
+  checkTimeZoneRoundTrip_(ss);
   ensureSecrets_(changes);
   ensureFolders_(changes);
   ensureTriggers_(ss, changes);
@@ -2148,6 +2149,42 @@ function ensureTimeZone_(ss, changes) {
   if (was === tz) return;
   ss.setSpreadsheetTimeZone(tz);
   changes.push('Sheet time zone ' + was + ' -> ' + tz);
+}
+
+/**
+ * Evidence for the time zone fix (2026-12-04): writes the time to the spare cell right of the log headers, reads it
+ * back, clears it and logs TZ_CHECK "sheet <tz> script <tz> skew_min <n>" (n = read - written, in minutes; 0 when
+ * Dates survive the Sheet). Not a change, so setup still counts 0 on a re-run. Never throws: a problem is TZ_CHECK_FAIL.
+ */
+function checkTimeZoneRoundTrip_(ss) {
+  const fail = function (detail) {
+    logEvent_({ level: 'warn', action: 'setup', code: 'TZ_CHECK_FAIL', detail: detail });
+  };
+  try {
+    const sheet = ss.getSheetByName('log');
+    const col = sheet ? sheet.getLastColumn() + 1 : 0;
+    if (!sheet || col > sheet.getMaxColumns()) return fail('no spare cell on the log tab');
+    const cell = sheet.getRange(1, col);
+    const written = new Date();
+    let read;
+    try {
+      cell.setValue(written);
+      SpreadsheetApp.flush();
+      read = cell.getValues()[0][0];
+    } finally {
+      cell.clearContent();
+    }
+    if (!isDate_(read)) return fail('read back ' + (read === '' ? 'a blank' : 'a ' + typeof read) + ', not a date');
+    const skew = Math.round((read.getTime() - written.getTime()) / 60000);
+    logEvent_({
+      level: skew === 0 ? 'info' : 'warn',
+      action: 'setup',
+      code: 'TZ_CHECK',
+      detail: 'sheet ' + ss.getSpreadsheetTimeZone() + ' script ' + Session.getScriptTimeZone() + ' skew_min ' + skew,
+    });
+  } catch (err) {
+    fail(String((err && err.message) || err).slice(0, 200));
+  }
 }
 
 /** Creates the tab if missing, writes or completes its headers, and (re)applies formats and validation. */
