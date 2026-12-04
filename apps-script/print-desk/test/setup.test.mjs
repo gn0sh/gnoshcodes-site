@@ -71,7 +71,7 @@ test('running setup twice changes nothing the second time', () => {
   assert.equal(changed, 0);
   assert.equal(state(h, { withoutLog: true }), first);
   const codes = h.rows('log').map((r) => r.code);
-  assert.deepEqual(codes, ['TZ_CHECK', 'SETUP', 'TZ_CHECK'], 'only the first run logs SETUP; each run logs its time zone check');
+  assert.deepEqual(codes, ['TZ_CHECK', 'SETUP', 'TZ_CHECK', 'TZ_CHECK'], 'only the first run logs SETUP; each run checks before and after');
 });
 
 test("setup sets the Sheet's time zone to the script's when they differ, once, and records it", () => {
@@ -109,8 +109,8 @@ test('setup checks a Date round trip through a spare log cell, clears it and log
   const log = () => h.sheet('log');
   h.fn('setup')();
   const check = h.rows('log').filter((r) => r.code === 'TZ_CHECK');
-  assert.equal(check.length, 1);
-  assert.equal(check[0].detail, 'sheet America/Chicago script America/Chicago skew_min 0', 'checked after the zone is aligned');
+  assert.equal(check.length, 1, 'no log tab yet on a first run: the before check is TZ_CHECK_FAIL (console only)');
+  assert.equal(check[0].detail, 'after sheet America/Chicago script America/Chicago skew_min 0', 'checked after the zone is aligned');
   assert.equal(check[0].level, 'info');
   const width = JSON.parse(h.run('JSON.stringify(SHEET_SCHEMA.log)')).length;
   assert.equal(log().getLastColumn(), width, 'the scratch cell is cleared');
@@ -157,7 +157,7 @@ test('a failing time zone check never stops setup: TZ_CHECK_FAIL, cell cleared, 
   });
   assert.doesNotThrow(() => h.fn('setup')());
   const fail = h.rows('log').find((r) => r.code === 'TZ_CHECK_FAIL');
-  assert.equal(fail.detail, 'Service Spreadsheets failed');
+  assert.equal(fail.detail, 'after: Service Spreadsheets failed; cell may remain');
   assert.ok(cleared, 'the scratch cell is cleared even when the read fails');
   assert.ok(!h.rows('log').some((r) => r.code === 'TZ_CHECK'));
   assert.ok(h.props.store.get('HMAC_SECRET'), 'setup carried on');

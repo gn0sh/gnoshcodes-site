@@ -172,6 +172,18 @@ const TEXT_COLUMNS = {
   log: ['level', 'action', 'code', 'detail'],
 };
 
+/**
+ * Time columns (§5.2 "Times are text"): written as ISO 8601 UTC text (cellTime_), never as Dates, into '@' cells,
+ * and read with cellDate_, which also still reads Date cells written before 2026-12-04. Brian never types in them.
+ */
+const TIME_COLUMNS = {
+  tickets: ['created_at', 'last_activity_at', 'sys_status_changed_at', 'sys_closed_at', 'sys_files_purged_at', 'sys_owner_notified_at'],
+  messages: ['created_at', 'sys_emailed_at'],
+  uploads: ['created_at'],
+  outbox: ['created_at', 'sent_at'],
+  log: ['at'],
+};
+
 /** The only fields the log writer accepts; anything else (pin, session, key, data, uri, email, body...) is dropped. */
 const LOG_FIELDS = ['level', 'action', 'ticket', 'code', 'detail'];
 const LOG_LEVELS = ['info', 'warn', 'error'];

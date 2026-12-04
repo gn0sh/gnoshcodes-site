@@ -176,6 +176,18 @@ const TEXT_COLUMNS = {
   log: ['level', 'action', 'code', 'detail'],
 };
 
+/**
+ * Time columns (§5.2 "Times are text"): written as ISO 8601 UTC text (cellTime_), never as Dates, into '@' cells,
+ * and read with cellDate_, which also still reads Date cells written before 2026-12-04. Brian never types in them.
+ */
+const TIME_COLUMNS = {
+  tickets: ['created_at', 'last_activity_at', 'sys_status_changed_at', 'sys_closed_at', 'sys_files_purged_at', 'sys_owner_notified_at'],
+  messages: ['created_at', 'sys_emailed_at'],
+  uploads: ['created_at'],
+  outbox: ['created_at', 'sent_at'],
+  log: ['at'],
+};
+
 /** The only fields the log writer accepts; anything else (pin, session, key, data, uri, email, body...) is dropped. */
 const LOG_FIELDS = ['level', 'action', 'ticket', 'code', 'detail'];
 const LOG_LEVELS = ['info', 'warn', 'error'];
@@ -363,7 +375,7 @@ function dailyPurgeClosed_(deadline) {
       logEvent_({ level: 'error', action: 'daily', ticket: n, code: 'PURGE_FAILED', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
       return;
     }
-    if (t.setByKey('ticket', n, rec._row, { sys_files_purged_at: new Date() })) {
+    if (t.setByKey('ticket', n, rec._row, { sys_files_purged_at: cellTime_() })) {
       logEvent_({ level: 'info', action: 'daily', ticket: n, code: 'PURGED' });
     }
   });
@@ -883,13 +895,14 @@ function digestBody_(d) {
 function markDigestSent_(d) {
   const now = new Date();
   setProp_(PROP.LAST_DIGEST_AT, now.getTime());
+  const at = cellTime_(now);
   const tickets = requireTable_('tickets');
   d.newTickets.forEach(function (t) {
-    tickets.setByKey('ticket', t.n, t.row, { sys_owner_notified_at: now });
+    tickets.setByKey('ticket', t.n, t.row, { sys_owner_notified_at: at });
   });
   const messages = requireTable_('messages');
   d.replies.forEach(function (r) {
-    messages.setByKey(['ticket', 'sys_msg_id'], [r.ticket, r.id], r.row, { sys_emailed_at: now });
+    messages.setByKey(['ticket', 'sys_msg_id'], [r.ticket, r.id], r.row, { sys_emailed_at: at });
   });
   try {
     setProp_(PROP.DIGEST_SEEN, JSON.stringify(d.seen));
@@ -1619,7 +1632,7 @@ function queueMail_(kind, ticket, ref) {
   const id = randomHex_(16);
   t.append({
     id: id,
-    created_at: new Date(),
+    created_at: cellTime_(),
     kind: kind,
     ticket: ticket === undefined || ticket === null ? '' : ticket,
     ref: ref || '',
@@ -1736,7 +1749,7 @@ function sendOutboxRow_(t, row) {
     if (failed) logEvent_({ level: 'error', action: 'mail', ticket: rec.ticket, code: 'MAIL_FAILED', detail: kind });
     return false;
   }
-  t.setByKey('id', id, row, { status: 'sent', sent_at: new Date(), to: to });
+  t.setByKey('id', id, row, { status: 'sent', sent_at: cellTime_(), to: to });
   if (typeof msg.after === 'function') {
     try {
       msg.after();
@@ -1768,7 +1781,7 @@ function claimOutboxRow_(t, id, rowHint) {
     if (!now) return 'skip';
     if (String(now.status) === 'sent') return 'sent';
     if (!outboxClaimable_(now)) return 'skip';
-    return t.setByKey('id', id, now._row, { status: 'sending', sent_at: new Date() }) ? 'claimed' : 'skip';
+    return t.setByKey('id', id, now._row, { status: 'sending', sent_at: cellTime_() }) ? 'claimed' : 'skip';
   } finally {
     lock.releaseLock();
   }
@@ -1873,7 +1886,7 @@ function findMessage_(n, msgId) {
 
 /** After a desk reply email: sys_emailed_at on the message, last_activity_at on the ticket (both re-found by key). */
 function markDeskReplyEmailed_(msg) {
-  const now = new Date();
+  const now = cellTime_();
   requireTable_('messages').setByKey(['ticket', 'sys_msg_id'], [msg.ticket, String(msg.sys_msg_id)], msg._row, { sys_emailed_at: now });
   requireTable_('tickets').setByKey('ticket', Number(msg.ticket), 0, { last_activity_at: now });
 }
@@ -1884,7 +1897,7 @@ function markDeskReplyEmailed_(msg) {
  */
 function renderOwnerMail_(kind, rec) {
   const tz = Session.getScriptTimeZone();
-  const at = isDate_(rec.created_at) ? rec.created_at : new Date();
+  const at = cellDate_(rec.created_at) || new Date();
   const when = Utilities.formatDate(at, tz, 'yyyy-MM-dd HH:mm');
   if (kind === 'owner_digest') return renderDigest_();
   if (kind === 'sharing') {
@@ -2124,11 +2137,18 @@ function setup() {
     throw new Error('Run setup from the Apps Script project of the "Print Desk inbox" Sheet (Extensions > Apps Script).');
   }
   const changes = [];
-  ensureTimeZone_(ss, changes);
+  // Evidence, before and after the zone change. The tabs (and their one-time move of Date cells to text) go first,
+  // so legacy cells are read under the zone the "before" check just measured.
+  checkTimeZoneRoundTrip_(ss, 'before');
   Object.keys(SHEET_SCHEMA).forEach(function (name) {
     ensureTab_(ss, name, changes);
   });
-  checkTimeZoneRoundTrip_(ss);
+  try {
+    ensureTimeZone_(ss, changes);
+  } catch (err) {
+    logEvent_({ level: 'warn', action: 'setup', code: 'TZ_SET_FAIL', detail: String((err && err.message) || err).slice(0, 200) });
+  }
+  checkTimeZoneRoundTrip_(ss, 'after');
   ensureSecrets_(changes);
   ensureFolders_(changes);
   ensureTriggers_(ss, changes);
@@ -2138,10 +2158,9 @@ function setup() {
 }
 
 /**
- * The Sheet's own time zone must be the script's (America/Chicago). A new Sheet gets its creator's default
- * (America/Los_Angeles for the setup script's Sheet), and with the two different every Date the desk writes to the
- * Sheet and reads back (created_at, sent_at, sys_closed_at, ...) came back hours off. First, so this run's cells
- * are written in the right zone.
+ * The Sheet's own time zone should be the script's (America/Chicago): a new Sheet gets its creator's default
+ * (America/Los_Angeles for the setup script's Sheet). The mismatch is the suspected cause of the 8-hour skew seen live
+ * on 2026-12-04; times no longer depend on it (they are text, §5.2), but the Sheet's display and NOW() still do.
  */
 function ensureTimeZone_(ss, changes) {
   const tz = Session.getScriptTimeZone();
@@ -2152,18 +2171,20 @@ function ensureTimeZone_(ss, changes) {
 }
 
 /**
- * Evidence for the time zone fix (2026-12-04): writes the time to the spare cell right of the log headers, reads it
- * back, clears it and logs TZ_CHECK "sheet <tz> script <tz> skew_min <n>" (n = read - written, in minutes; 0 when
- * Dates survive the Sheet). Not a change, so setup still counts 0 on a re-run. Never throws: a problem is TZ_CHECK_FAIL.
+ * Evidence on how Sheets converts Dates (2026-12-04): writes the time as a Date to the spare cell right of the log
+ * headers, reads it back, clears the cell and logs TZ_CHECK "<phase> sheet <tz> script <tz> skew_min <n>" (n = read -
+ * written, in minutes; 0 when a Date survives the Sheet). Not a change, so setup still counts 0 on a re-run.
+ * Never throws: a problem is TZ_CHECK_FAIL.
  */
-function checkTimeZoneRoundTrip_(ss) {
+function checkTimeZoneRoundTrip_(ss, phase) {
   const fail = function (detail) {
-    logEvent_({ level: 'warn', action: 'setup', code: 'TZ_CHECK_FAIL', detail: detail });
+    logEvent_({ level: 'warn', action: 'setup', code: 'TZ_CHECK_FAIL', detail: phase + ': ' + detail });
   };
   try {
     const sheet = ss.getSheetByName('log');
-    const col = sheet ? sheet.getLastColumn() + 1 : 0;
-    if (!sheet || col > sheet.getMaxColumns()) return fail('no spare cell on the log tab');
+    if (!sheet) return fail('no log tab yet');
+    const col = sheet.getLastColumn() + 1;
+    if (col > sheet.getMaxColumns()) return fail('no spare cell on the log tab');
     const cell = sheet.getRange(1, col);
     const written = new Date();
     let read;
@@ -2172,7 +2193,7 @@ function checkTimeZoneRoundTrip_(ss) {
       SpreadsheetApp.flush();
       read = cell.getValues()[0][0];
     } finally {
-      cell.clearContent();
+      cell.clear();
     }
     if (!isDate_(read)) return fail('read back ' + (read === '' ? 'a blank' : 'a ' + typeof read) + ', not a date');
     const skew = Math.round((read.getTime() - written.getTime()) / 60000);
@@ -2180,10 +2201,10 @@ function checkTimeZoneRoundTrip_(ss) {
       level: skew === 0 ? 'info' : 'warn',
       action: 'setup',
       code: 'TZ_CHECK',
-      detail: 'sheet ' + ss.getSpreadsheetTimeZone() + ' script ' + Session.getScriptTimeZone() + ' skew_min ' + skew,
+      detail: phase + ' sheet ' + ss.getSpreadsheetTimeZone() + ' script ' + Session.getScriptTimeZone() + ' skew_min ' + skew,
     });
   } catch (err) {
-    fail(String((err && err.message) || err).slice(0, 200));
+    fail(String((err && err.message) || err).slice(0, 160) + '; cell may remain');
   }
 }
 
@@ -2209,7 +2230,33 @@ function ensureTab_(ss, name, changes) {
       changes.push(name + ' added headers ' + missing.join(', '));
     }
   }
+  migrateTimeCells_(sheet, name, changes);
   formatTab_(sheet, name);
+}
+
+/**
+ * One-time move to text times (§5.2): each Date cell in a time column (written before 2026-12-04) becomes the instant
+ * Sheets returns for it now, as ISO text in a '@' cell, before the column is formatted '@'. Later runs find no Dates.
+ */
+function migrateTimeCells_(sheet, name, changes) {
+  const cols = headerMap_(sheet);
+  const last = sheet.getLastRow();
+  if (last < 2) return;
+  (TIME_COLUMNS[name] || []).forEach(function (h) {
+    if (!cols[h]) return;
+    const values = sheet.getRange(2, cols[h], last - 1, 1).getValues();
+    let moved = 0;
+    values.forEach(function (row, i) {
+      if (!isDate_(row[0])) return;
+      const cell = sheet.getRange(i + 2, cols[h]);
+      const v = cell.getValue(); // re-read: the desk may have written this cell since
+      if (!isDate_(v)) return;
+      cell.setNumberFormat('@');
+      cell.setValue(cellTime_(v));
+      moved += 1;
+    });
+    if (moved) changes.push(name + '.' + h + ' ' + moved + ' dates to text');
+  });
 }
 
 /** Formats are set every run; setting the same format or rule again is a no-op, so this stays idempotent. */
@@ -2219,7 +2266,7 @@ function formatTab_(sheet, name) {
   const dataRows = Math.max(sheet.getMaxRows() - 1, 1);
   sheet.getRange(1, 1, 1, lastCol).setFontWeight('bold');
   if (sheet.getFrozenRows() !== 1) sheet.setFrozenRows(1);
-  (TEXT_COLUMNS[name] || []).forEach(function (h) {
+  (TEXT_COLUMNS[name] || []).concat(TIME_COLUMNS[name] || []).forEach(function (h) {
     if (cols[h]) sheet.getRange(2, cols[h], dataRows, 1).setNumberFormat('@');
   });
   if (name === 'tickets') {
@@ -2382,6 +2429,41 @@ function unescapeCell_(value) {
   return FORMULA_START_.test(value.slice(1)) ? value.slice(1) : value;
 }
 
+/** A value on its way into tab `name`, column `header`: a Date bound for a time column becomes text, strings are escaped. */
+function cellValue_(name, header, value) {
+  if (isDate_(value) && isTimeColumn_(name, header)) return cellTime_(value);
+  return escapeCell_(value);
+}
+
+function isTimeColumn_(name, header) {
+  return (TIME_COLUMNS[name] || []).indexOf(header) >= 0;
+}
+
+/** Before a time is written to a cell: make it plain text so Sheets keeps the ISO string as typed (§5.2). */
+function ensureTextCell_(range) {
+  if (range.getNumberFormat() !== '@') range.setNumberFormat('@');
+}
+
+/**
+ * Before appendRow: the row it will land on gets its time cells formatted as text. Past the last row, the tab first
+ * grows by 500 formatted rows (formatTab_). One format read per append once setup has run.
+ */
+function prepareAppend_(sheet, name, cols) {
+  const times = (TIME_COLUMNS[name] || []).filter(function (h) {
+    return cols[h];
+  });
+  if (!times.length) return;
+  const r = sheet.getLastRow() + 1;
+  if (r > sheet.getMaxRows()) {
+    sheet.insertRowsAfter(sheet.getMaxRows(), 500);
+    formatTab_(sheet, name);
+  }
+  if (sheet.getRange(r, cols[times[0]]).getNumberFormat() === '@') return;
+  times.forEach(function (h) {
+    sheet.getRange(r, cols[h]).setNumberFormat('@');
+  });
+}
+
 /** {header: 1-based column} from row 1. First occurrence wins; blank headers are ignored. */
 function headerMap_(sheet) {
   const lastCol = sheet.getLastColumn();
@@ -2533,7 +2615,10 @@ function makeTable_(name, sheet, cols) {
         return 0;
       }
       Object.keys(values).forEach(function (h) {
-        sheet.getRange(row, colOf(h)).setValue(escapeCell_(values[h]));
+        const cell = sheet.getRange(row, colOf(h));
+        const v = cellValue_(name, h, values[h]);
+        if (isTimeColumn_(name, h) && v !== '') ensureTextCell_(cell);
+        cell.setValue(v);
       });
       return row;
     },
@@ -2568,8 +2653,9 @@ function makeTable_(name, sheet, cols) {
       const row = [];
       for (let i = 0; i < width; i += 1) row.push('');
       Object.keys(record).forEach(function (h) {
-        row[colOf(h) - 1] = escapeCell_(record[h]);
+        row[colOf(h) - 1] = cellValue_(name, h, record[h]);
       });
+      prepareAppend_(sheet, name, cols);
       sheet.appendRow(row);
       return sheet.getLastRow();
     },
@@ -2578,7 +2664,10 @@ function makeTable_(name, sheet, cols) {
      * this stays for tests and setup only.
      */
     setCell: function (rowNumber, header, value) {
-      sheet.getRange(rowNumber, colOf(header)).setValue(escapeCell_(value));
+      const cell = sheet.getRange(rowNumber, colOf(header));
+      const v = cellValue_(name, header, value);
+      if (isTimeColumn_(name, header) && v !== '') ensureTextCell_(cell);
+      cell.setValue(v);
     },
     getCell: function (rowNumber, header) {
       return unescapeCell_(sheet.getRange(rowNumber, colOf(header)).getValue());
@@ -2629,8 +2718,9 @@ function logEvent_(entry) {
     const out = [];
     for (let i = 0; i < width; i += 1) out.push('');
     SHEET_SCHEMA.log.forEach(function (h) {
-      out[cols[h] - 1] = escapeCell_(row[h]);
+      out[cols[h] - 1] = cellValue_('log', h, row[h]);
     });
+    prepareAppend_(sheet, 'log', cols);
     sheet.appendRow(out);
     result.written = true;
     return result;
@@ -2654,7 +2744,7 @@ function sanitizeLogEntry_(entry) {
   detail = detail.replace(/[\u0000-\u001f\u007f]+/g, ' ');
   if (detail.length > LOG_DETAIL_MAX) detail = detail.slice(0, LOG_DETAIL_MAX - 3) + '...';
   return {
-    at: new Date(),
+    at: cellTime_(),
     level: level,
     action: action,
     ticket: ticket,
@@ -2765,7 +2855,7 @@ function actionSubmit_(req) {
     setProp_(PROP.NEXT_TICKET, n + 1);
 
     const nonce = randomHex_(32);
-    const now = new Date();
+    const now = cellTime_();
     const row = t.append({
       ticket: n,
       status: 'new',
@@ -3236,7 +3326,7 @@ function actionTicketReply_(req) {
     if (todayCount >= limit_('LIMIT_REPLIES_PER_TICKET_PER_DAY')) throw deskError_('RATE_LIMITED', { scope: 'ticket' });
     if (dayCounters_().replies >= limit_('LIMIT_REPLIES_PER_DAY')) throw deskError_('RATE_LIMITED', { scope: 'day' });
 
-    const now = new Date();
+    const now = cellTime_();
     t.append({ ticket: n, author: 'requester', body: body, created_at: now, sys_msg_id: id });
     bumpDayCounter_('replies', 1);
     requireTable_('tickets').setByKey('ticket', n, ticket._row, { last_activity_at: now });
@@ -3394,7 +3484,7 @@ function tickStatuses_(deadline) {
       return;
     }
     if (s === normalizeStatus_(rec.sys_status_notified)) return;
-    const now = new Date();
+    const now = cellTime_();
     const values = { sys_status_notified: s, sys_status_changed_at: now, last_activity_at: now };
     const emailed = String(rec.sys_status_emails)
       .split(',')
@@ -3466,7 +3556,7 @@ function tickMessages_(deadline) {
     let id = String(m.sys_msg_id);
     if (!id) {
       id = randomHex_(32);
-      const now = new Date();
+      const now = cellTime_();
       const row = t.setByKey(['ticket', 'author', 'body', 'sys_msg_id'], [m.ticket, m.author, m.body, ''], m._row, {
         created_at: now,
         sys_msg_id: id,
@@ -3748,7 +3838,7 @@ function actionUploadStart_(req) {
     bytes_received: 0,
     status: 'open',
     drive_file_id: '',
-    created_at: new Date(),
+    created_at: cellTime_(),
   });
   setProp_(PROP.UPLOAD_URI_PREFIX + uploadId, started.uri);
   return { uploadId: uploadId, chunkSize: LIMITS.chunkSize };
@@ -4206,6 +4296,14 @@ function sigMatches_(parts, signature) {
 
 function isDate_(v) {
   return Object.prototype.toString.call(v) === '[object Date]' && !isNaN(v.getTime());
+}
+
+/**
+ * A time as Sheet cell text (TIME_COLUMNS): ISO 8601 UTC with milliseconds, e.g. 2026-12-04T06:53:31.123Z. Text, so
+ * no time zone conversion can touch it; milliseconds, so "after the last digest" (LAST_DIGEST_AT, ms) stays exact.
+ */
+function cellTime_(date) {
+  return (date || new Date()).toISOString();
 }
 
 /** ISO-8601 UTC with seconds precision, e.g. 2026-12-03T18:00:00Z (the API's timestamp format). */

@@ -117,9 +117,20 @@ Code finds columns **by header name** (row 1) on every run, so columns may be mo
 header makes the affected step log `SHEET_SCHEMA` and do nothing (fail safe). Columns prefixed `sys_` belong to the
 script; humans don't edit them. `setup()` writes these headers in this order. Every column the app
 writes as text gets number format `@` (plain text) and every string the app writes is escaped (§13), whoever wrote it
-first. `setup()` also sets the Sheet's own time zone (File > Settings) to the script's, America/Chicago: with the two
-different, Dates the desk wrote and read back came back hours off (live, 2026-12-04). **Owner** below means Brian in the Sheets UI. The Lead only reads (§12.4, ADR 0002); where the tables below
+first. **Owner** below means Brian in the Sheets UI. The Lead only reads (§12.4, ADR 0002); where the tables below
 say "Lead" as a writer, that was the pre-ADR 0002 design: in v1 it writes nothing.
+
+**Times are text (decision, 2026-12-04).** Live, a Date the desk wrote to the Sheet and read back came back 8 hours
+early (a lockout email named the wrong time). The suspected cause is the Sheet's own time zone (America/Los_Angeles,
+a new Sheet's default) differing from the script's (America/Chicago), but 8 h is Los Angeles' offset from UTC, not the
+2 h between the two zones, and we can't run Apps Script to confirm. So the desk no longer depends on how Sheets
+converts Dates: every time column (`TIME_COLUMNS`: the `datetime` columns below, `messages.created_at` and
+`sys_emailed_at`, `uploads.created_at`, `outbox.created_at` and `sent_at`, `log.at`) is written as ISO 8601 UTC text
+with milliseconds (`cellTime_`, e.g. `2026-12-04T06:53:31.123Z`) into a `@` cell, and read with `cellDate_`, which
+also reads Date cells from before the change. `setup()` moves any such Date cells to text once (a `SETUP` change
+entry), formats the columns `@`, and writes make the target cell `@` first if it isn't. The API's own time format
+(`isoUtc_`, seconds) is unchanged. `setup()` still aligns the Sheet's time zone with the script's (display, `NOW()`)
+and logs `TZ_CHECK` (a Date round trip through a spare log cell, before and after) as evidence of the skew.
 
 **`tickets`** (one row per ticket; the web app writes whole rows only on create, then single cells)
 | # | Header | Type | Written by | Notes |
@@ -142,16 +153,16 @@ say "Lead" as a writer, that was the pre-ADR 0002 design: in v1 it writes nothin
 | 16 | `filament_cost` | text | **owner only** | free text ≤ 80 chars, e.g. `$1.40 (45 g PETG)`; blank, unsigned or over the cap hides the cost row (§11.2) |
 | 17 | `ready_note` | text | **owner only** | pickup note ≤ 500 chars, shown in the Ready banner and email only when signed (§11.2) |
 | 18 | `send_new_link` | checkbox | **owner only** | tick to revoke the old link and email a new one (to the signed address, §9) |
-| 19 | `created_at` | datetime | app | |
-| 20 | `last_activity_at` | datetime | app | requester reply, desk reply email, status change |
+| 19 | `created_at` | datetime (ISO text) | app | |
+| 20 | `last_activity_at` | datetime (ISO text) | app | requester reply, desk reply email, status change |
 | 21 | `sys_status_notified` | text | app | last status the tick processed |
-| 22 | `sys_status_changed_at` | datetime | app | |
+| 22 | `sys_status_changed_at` | datetime (ISO text) | app | |
 | 23 | `sys_status_emails` | text | app | statuses already emailed, e.g. `printing,ready` (each at most once) |
-| 24 | `sys_closed_at` | datetime | app | set on entering done/cancelled, cleared on reopen |
-| 25 | `sys_files_purged_at` | datetime | app | |
+| 24 | `sys_closed_at` | datetime (ISO text) | app | set on entering done/cancelled, cleared on reopen |
+| 25 | `sys_files_purged_at` | datetime (ISO text) | app | |
 | 26 | `sys_link_nonce` | text | app | 32 hex; new value = new link |
 | 27 | `sys_session_id` | text | app | session that created it (idempotent submit) |
-| 28 | `sys_owner_notified_at` | datetime | app | included in a digest |
+| 28 | `sys_owner_notified_at` | datetime (ISO text) | app | included in a digest |
 | 29 | `sys_folder_id` | text | app | Drive folder id |
 | 30 | `sys_email_sig` | text | app | `sig(["email", n, lower(requester_email)])` written at create (§9). Mismatch = send nothing |
 | 31 | `sys_owner_sig` | text | app (`onOwnerEdit`) | `sig(["owner", n, ready_note, filament_cost])` (§11.2) |

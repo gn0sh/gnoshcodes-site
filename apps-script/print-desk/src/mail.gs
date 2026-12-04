@@ -26,7 +26,7 @@ function queueMail_(kind, ticket, ref) {
   const id = randomHex_(16);
   t.append({
     id: id,
-    created_at: new Date(),
+    created_at: cellTime_(),
     kind: kind,
     ticket: ticket === undefined || ticket === null ? '' : ticket,
     ref: ref || '',
@@ -143,7 +143,7 @@ function sendOutboxRow_(t, row) {
     if (failed) logEvent_({ level: 'error', action: 'mail', ticket: rec.ticket, code: 'MAIL_FAILED', detail: kind });
     return false;
   }
-  t.setByKey('id', id, row, { status: 'sent', sent_at: new Date(), to: to });
+  t.setByKey('id', id, row, { status: 'sent', sent_at: cellTime_(), to: to });
   if (typeof msg.after === 'function') {
     try {
       msg.after();
@@ -175,7 +175,7 @@ function claimOutboxRow_(t, id, rowHint) {
     if (!now) return 'skip';
     if (String(now.status) === 'sent') return 'sent';
     if (!outboxClaimable_(now)) return 'skip';
-    return t.setByKey('id', id, now._row, { status: 'sending', sent_at: new Date() }) ? 'claimed' : 'skip';
+    return t.setByKey('id', id, now._row, { status: 'sending', sent_at: cellTime_() }) ? 'claimed' : 'skip';
   } finally {
     lock.releaseLock();
   }
@@ -280,7 +280,7 @@ function findMessage_(n, msgId) {
 
 /** After a desk reply email: sys_emailed_at on the message, last_activity_at on the ticket (both re-found by key). */
 function markDeskReplyEmailed_(msg) {
-  const now = new Date();
+  const now = cellTime_();
   requireTable_('messages').setByKey(['ticket', 'sys_msg_id'], [msg.ticket, String(msg.sys_msg_id)], msg._row, { sys_emailed_at: now });
   requireTable_('tickets').setByKey('ticket', Number(msg.ticket), 0, { last_activity_at: now });
 }
@@ -291,7 +291,7 @@ function markDeskReplyEmailed_(msg) {
  */
 function renderOwnerMail_(kind, rec) {
   const tz = Session.getScriptTimeZone();
-  const at = isDate_(rec.created_at) ? rec.created_at : new Date();
+  const at = cellDate_(rec.created_at) || new Date();
   const when = Utilities.formatDate(at, tz, 'yyyy-MM-dd HH:mm');
   if (kind === 'owner_digest') return renderDigest_();
   if (kind === 'sharing') {

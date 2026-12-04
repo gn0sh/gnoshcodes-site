@@ -13,11 +13,18 @@ function setup() {
     throw new Error('Run setup from the Apps Script project of the "Print Desk inbox" Sheet (Extensions > Apps Script).');
   }
   const changes = [];
-  ensureTimeZone_(ss, changes);
+  // Evidence, before and after the zone change. The tabs (and their one-time move of Date cells to text) go first,
+  // so legacy cells are read under the zone the "before" check just measured.
+  checkTimeZoneRoundTrip_(ss, 'before');
   Object.keys(SHEET_SCHEMA).forEach(function (name) {
     ensureTab_(ss, name, changes);
   });
-  checkTimeZoneRoundTrip_(ss);
+  try {
+    ensureTimeZone_(ss, changes);
+  } catch (err) {
+    logEvent_({ level: 'warn', action: 'setup', code: 'TZ_SET_FAIL', detail: String((err && err.message) || err).slice(0, 200) });
+  }
+  checkTimeZoneRoundTrip_(ss, 'after');
   ensureSecrets_(changes);
   ensureFolders_(changes);
   ensureTriggers_(ss, changes);
@@ -27,10 +34,9 @@ function setup() {
 }
 
 /**
- * The Sheet's own time zone must be the script's (America/Chicago). A new Sheet gets its creator's default
- * (America/Los_Angeles for the setup script's Sheet), and with the two different every Date the desk writes to the
- * Sheet and reads back (created_at, sent_at, sys_closed_at, ...) came back hours off. First, so this run's cells
- * are written in the right zone.
+ * The Sheet's own time zone should be the script's (America/Chicago): a new Sheet gets its creator's default
+ * (America/Los_Angeles for the setup script's Sheet). The mismatch is the suspected cause of the 8-hour skew seen live
+ * on 2026-12-04; times no longer depend on it (they are text, §5.2), but the Sheet's display and NOW() still do.
  */
 function ensureTimeZone_(ss, changes) {
   const tz = Session.getScriptTimeZone();
@@ -41,18 +47,20 @@ function ensureTimeZone_(ss, changes) {
 }
 
 /**
- * Evidence for the time zone fix (2026-12-04): writes the time to the spare cell right of the log headers, reads it
- * back, clears it and logs TZ_CHECK "sheet <tz> script <tz> skew_min <n>" (n = read - written, in minutes; 0 when
- * Dates survive the Sheet). Not a change, so setup still counts 0 on a re-run. Never throws: a problem is TZ_CHECK_FAIL.
+ * Evidence on how Sheets converts Dates (2026-12-04): writes the time as a Date to the spare cell right of the log
+ * headers, reads it back, clears the cell and logs TZ_CHECK "<phase> sheet <tz> script <tz> skew_min <n>" (n = read -
+ * written, in minutes; 0 when a Date survives the Sheet). Not a change, so setup still counts 0 on a re-run.
+ * Never throws: a problem is TZ_CHECK_FAIL.
  */
-function checkTimeZoneRoundTrip_(ss) {
+function checkTimeZoneRoundTrip_(ss, phase) {
   const fail = function (detail) {
-    logEvent_({ level: 'warn', action: 'setup', code: 'TZ_CHECK_FAIL', detail: detail });
+    logEvent_({ level: 'warn', action: 'setup', code: 'TZ_CHECK_FAIL', detail: phase + ': ' + detail });
   };
   try {
     const sheet = ss.getSheetByName('log');
-    const col = sheet ? sheet.getLastColumn() + 1 : 0;
-    if (!sheet || col > sheet.getMaxColumns()) return fail('no spare cell on the log tab');
+    if (!sheet) return fail('no log tab yet');
+    const col = sheet.getLastColumn() + 1;
+    if (col > sheet.getMaxColumns()) return fail('no spare cell on the log tab');
     const cell = sheet.getRange(1, col);
     const written = new Date();
     let read;
@@ -61,7 +69,7 @@ function checkTimeZoneRoundTrip_(ss) {
       SpreadsheetApp.flush();
       read = cell.getValues()[0][0];
     } finally {
-      cell.clearContent();
+      cell.clear();
     }
     if (!isDate_(read)) return fail('read back ' + (read === '' ? 'a blank' : 'a ' + typeof read) + ', not a date');
     const skew = Math.round((read.getTime() - written.getTime()) / 60000);
@@ -69,10 +77,10 @@ function checkTimeZoneRoundTrip_(ss) {
       level: skew === 0 ? 'info' : 'warn',
       action: 'setup',
       code: 'TZ_CHECK',
-      detail: 'sheet ' + ss.getSpreadsheetTimeZone() + ' script ' + Session.getScriptTimeZone() + ' skew_min ' + skew,
+      detail: phase + ' sheet ' + ss.getSpreadsheetTimeZone() + ' script ' + Session.getScriptTimeZone() + ' skew_min ' + skew,
     });
   } catch (err) {
-    fail(String((err && err.message) || err).slice(0, 200));
+    fail(String((err && err.message) || err).slice(0, 160) + '; cell may remain');
   }
 }
 
@@ -98,7 +106,33 @@ function ensureTab_(ss, name, changes) {
       changes.push(name + ' added headers ' + missing.join(', '));
     }
   }
+  migrateTimeCells_(sheet, name, changes);
   formatTab_(sheet, name);
+}
+
+/**
+ * One-time move to text times (§5.2): each Date cell in a time column (written before 2026-12-04) becomes the instant
+ * Sheets returns for it now, as ISO text in a '@' cell, before the column is formatted '@'. Later runs find no Dates.
+ */
+function migrateTimeCells_(sheet, name, changes) {
+  const cols = headerMap_(sheet);
+  const last = sheet.getLastRow();
+  if (last < 2) return;
+  (TIME_COLUMNS[name] || []).forEach(function (h) {
+    if (!cols[h]) return;
+    const values = sheet.getRange(2, cols[h], last - 1, 1).getValues();
+    let moved = 0;
+    values.forEach(function (row, i) {
+      if (!isDate_(row[0])) return;
+      const cell = sheet.getRange(i + 2, cols[h]);
+      const v = cell.getValue(); // re-read: the desk may have written this cell since
+      if (!isDate_(v)) return;
+      cell.setNumberFormat('@');
+      cell.setValue(cellTime_(v));
+      moved += 1;
+    });
+    if (moved) changes.push(name + '.' + h + ' ' + moved + ' dates to text');
+  });
 }
 
 /** Formats are set every run; setting the same format or rule again is a no-op, so this stays idempotent. */
@@ -108,7 +142,7 @@ function formatTab_(sheet, name) {
   const dataRows = Math.max(sheet.getMaxRows() - 1, 1);
   sheet.getRange(1, 1, 1, lastCol).setFontWeight('bold');
   if (sheet.getFrozenRows() !== 1) sheet.setFrozenRows(1);
-  (TEXT_COLUMNS[name] || []).forEach(function (h) {
+  (TEXT_COLUMNS[name] || []).concat(TIME_COLUMNS[name] || []).forEach(function (h) {
     if (cols[h]) sheet.getRange(2, cols[h], dataRows, 1).setNumberFormat('@');
   });
   if (name === 'tickets') {

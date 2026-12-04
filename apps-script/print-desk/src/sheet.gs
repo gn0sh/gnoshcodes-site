@@ -24,6 +24,41 @@ function unescapeCell_(value) {
   return FORMULA_START_.test(value.slice(1)) ? value.slice(1) : value;
 }
 
+/** A value on its way into tab `name`, column `header`: a Date bound for a time column becomes text, strings are escaped. */
+function cellValue_(name, header, value) {
+  if (isDate_(value) && isTimeColumn_(name, header)) return cellTime_(value);
+  return escapeCell_(value);
+}
+
+function isTimeColumn_(name, header) {
+  return (TIME_COLUMNS[name] || []).indexOf(header) >= 0;
+}
+
+/** Before a time is written to a cell: make it plain text so Sheets keeps the ISO string as typed (§5.2). */
+function ensureTextCell_(range) {
+  if (range.getNumberFormat() !== '@') range.setNumberFormat('@');
+}
+
+/**
+ * Before appendRow: the row it will land on gets its time cells formatted as text. Past the last row, the tab first
+ * grows by 500 formatted rows (formatTab_). One format read per append once setup has run.
+ */
+function prepareAppend_(sheet, name, cols) {
+  const times = (TIME_COLUMNS[name] || []).filter(function (h) {
+    return cols[h];
+  });
+  if (!times.length) return;
+  const r = sheet.getLastRow() + 1;
+  if (r > sheet.getMaxRows()) {
+    sheet.insertRowsAfter(sheet.getMaxRows(), 500);
+    formatTab_(sheet, name);
+  }
+  if (sheet.getRange(r, cols[times[0]]).getNumberFormat() === '@') return;
+  times.forEach(function (h) {
+    sheet.getRange(r, cols[h]).setNumberFormat('@');
+  });
+}
+
 /** {header: 1-based column} from row 1. First occurrence wins; blank headers are ignored. */
 function headerMap_(sheet) {
   const lastCol = sheet.getLastColumn();
@@ -175,7 +210,10 @@ function makeTable_(name, sheet, cols) {
         return 0;
       }
       Object.keys(values).forEach(function (h) {
-        sheet.getRange(row, colOf(h)).setValue(escapeCell_(values[h]));
+        const cell = sheet.getRange(row, colOf(h));
+        const v = cellValue_(name, h, values[h]);
+        if (isTimeColumn_(name, h) && v !== '') ensureTextCell_(cell);
+        cell.setValue(v);
       });
       return row;
     },
@@ -210,8 +248,9 @@ function makeTable_(name, sheet, cols) {
       const row = [];
       for (let i = 0; i < width; i += 1) row.push('');
       Object.keys(record).forEach(function (h) {
-        row[colOf(h) - 1] = escapeCell_(record[h]);
+        row[colOf(h) - 1] = cellValue_(name, h, record[h]);
       });
+      prepareAppend_(sheet, name, cols);
       sheet.appendRow(row);
       return sheet.getLastRow();
     },
@@ -220,7 +259,10 @@ function makeTable_(name, sheet, cols) {
      * this stays for tests and setup only.
      */
     setCell: function (rowNumber, header, value) {
-      sheet.getRange(rowNumber, colOf(header)).setValue(escapeCell_(value));
+      const cell = sheet.getRange(rowNumber, colOf(header));
+      const v = cellValue_(name, header, value);
+      if (isTimeColumn_(name, header) && v !== '') ensureTextCell_(cell);
+      cell.setValue(v);
     },
     getCell: function (rowNumber, header) {
       return unescapeCell_(sheet.getRange(rowNumber, colOf(header)).getValue());
@@ -271,8 +313,9 @@ function logEvent_(entry) {
     const out = [];
     for (let i = 0; i < width; i += 1) out.push('');
     SHEET_SCHEMA.log.forEach(function (h) {
-      out[cols[h] - 1] = escapeCell_(row[h]);
+      out[cols[h] - 1] = cellValue_('log', h, row[h]);
     });
+    prepareAppend_(sheet, 'log', cols);
     sheet.appendRow(out);
     result.written = true;
     return result;
@@ -296,7 +339,7 @@ function sanitizeLogEntry_(entry) {
   detail = detail.replace(/[\u0000-\u001f\u007f]+/g, ' ');
   if (detail.length > LOG_DETAIL_MAX) detail = detail.slice(0, LOG_DETAIL_MAX - 3) + '...';
   return {
-    at: new Date(),
+    at: cellTime_(),
     level: level,
     action: action,
     ticket: ticket,

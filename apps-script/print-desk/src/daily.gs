@@ -57,7 +57,7 @@ function dailyPurgeClosed_(deadline) {
       logEvent_({ level: 'error', action: 'daily', ticket: n, code: 'PURGE_FAILED', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
       return;
     }
-    if (t.setByKey('ticket', n, rec._row, { sys_files_purged_at: new Date() })) {
+    if (t.setByKey('ticket', n, rec._row, { sys_files_purged_at: cellTime_() })) {
       logEvent_({ level: 'info', action: 'daily', ticket: n, code: 'PURGED' });
     }
   });

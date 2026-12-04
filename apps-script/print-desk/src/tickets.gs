@@ -65,7 +65,7 @@ function actionSubmit_(req) {
     setProp_(PROP.NEXT_TICKET, n + 1);
 
     const nonce = randomHex_(32);
-    const now = new Date();
+    const now = cellTime_();
     const row = t.append({
       ticket: n,
       status: 'new',
@@ -536,7 +536,7 @@ function actionTicketReply_(req) {
     if (todayCount >= limit_('LIMIT_REPLIES_PER_TICKET_PER_DAY')) throw deskError_('RATE_LIMITED', { scope: 'ticket' });
     if (dayCounters_().replies >= limit_('LIMIT_REPLIES_PER_DAY')) throw deskError_('RATE_LIMITED', { scope: 'day' });
 
-    const now = new Date();
+    const now = cellTime_();
     t.append({ ticket: n, author: 'requester', body: body, created_at: now, sys_msg_id: id });
     bumpDayCounter_('replies', 1);
     requireTable_('tickets').setByKey('ticket', n, ticket._row, { last_activity_at: now });

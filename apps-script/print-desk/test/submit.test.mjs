@@ -81,7 +81,8 @@ test('the ticket row: status new, signed email, session id, plain-text need_by, 
   assert.equal(row.need_by, '2026-12-20', 'stays text, not a Date');
   assert.equal(row.quantity, 3);
   assert.equal(row.sys_session_id, sid);
-  assert.ok(row.created_at instanceof Date || Object.prototype.toString.call(row.created_at) === '[object Date]');
+  assert.match(row.created_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, 'times are ISO text (§5.2)');
+  assert.equal(row.created_at, row.last_activity_at);
   assert.equal(row.sys_email_sig, h.run(`sig_(['email', 1101, 'pat@example.com'])`));
   assert.equal(h.run('recipientVerified_(loadTicket_(1101))'), true);
 });

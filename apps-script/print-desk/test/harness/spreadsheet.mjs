@@ -9,11 +9,15 @@
 // - insertCheckboxes() fills FALSE values (so it moves getLastRow), as in Sheets; a checkbox data validation
 //   on empty cells does not.
 // - the Spreadsheet has its own time zone (get/setSpreadsheetTimeZone), America/Los_Angeles by default like a Sheet
-//   the setup script creates; Date cells are stored as Date objects, so no time zone skew is modelled.
+//   the setup script creates. Date cells are stored as Date objects; `readSkewMs` (default 0) shifts every Date that
+//   getValue(s) returns, to model the skew seen live on 2026-12-04 (Dates read back 8 h early).
+// - pessimistically, an ISO date-time string (2026-12-04T06:53:31.123Z) written to a General cell is parsed into a
+//   Date, so a time written outside a '@' cell shows up in tests.
 
 const DANGEROUS_START = /^[=+\-@\t\r]/;
 const NUMERIC = /^-?\d+(\.\d+)?$/;
 const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z$/;
 
 function colLetter(n) {
   let s = '';
@@ -88,10 +92,10 @@ export class FakeRange {
     return out;
   }
   getValues() {
-    return this._cells((r, c) => this._sheet._get(r, c));
+    return this._cells((r, c) => this._sheet._read(r, c));
   }
   getValue() {
-    return this._sheet._get(this._row, this._col);
+    return this._sheet._read(this._row, this._col);
   }
   getDisplayValues() {
     return this._cells((r, c) => {
@@ -126,6 +130,12 @@ export class FakeRange {
   }
   clearContent() {
     this._cells((r, c) => this._sheet._set(r, c, ''));
+    return this;
+  }
+  /** Contents and formats (this mock models number formats only): the cells read '' and are General again. */
+  clear() {
+    this.clearContent();
+    this._sheet.numberFormats.set(this._key(), 'General');
     return this;
   }
   _key() {
@@ -251,6 +261,12 @@ export class FakeSheet {
     const v = row[c - 1];
     return v === undefined || v === null ? '' : v;
   }
+  /** What Apps Script returns: a stored Date comes back shifted by the spreadsheet's readSkewMs. */
+  _read(r, c) {
+    const v = this._get(r, c);
+    const skew = this.parent.readSkewMs;
+    return isDateValue(v) && skew ? new Date(v.getTime() + skew) : v;
+  }
   _set(r, c, value) {
     this.parent.stats.cellWrites += 1;
     const key = `${r},${c}`;
@@ -265,6 +281,7 @@ export class FakeSheet {
         this.formulas.set(key, value);
         stored = value;
       } else if (NUMERIC.test(value)) stored = Number(value);
+      else if (ISO_DATE_TIME.test(value)) stored = new Date(value);
       else if (ISO_DAY.test(value)) {
         const [, y, m, d] = ISO_DAY.exec(value);
         stored = new Date(Date.UTC(+y, +m - 1, +d, 6, 0, 0)); // midnight America/Chicago (CST)
@@ -316,6 +333,13 @@ export class FakeSheet {
     const r = this.getLastRow() + 1;
     rowValues.forEach((v, i) => this._set(r, i + 1, v));
     this.parent.stats.appendRow += 1;
+    return this;
+  }
+  insertRowsAfter(afterPosition, howMany) {
+    checkIndex('row position', afterPosition, 1);
+    checkIndex('number of rows', howMany, 1);
+    if (afterPosition < this.values.length) this.values.splice(afterPosition, 0, ...Array.from({ length: howMany }, () => []));
+    this.maxRows += howMany;
     return this;
   }
   deleteRows(start, howMany) {
@@ -430,9 +454,10 @@ class ValidationBuilder {
 }
 
 export class FakeSpreadsheet {
-  constructor(name, timeZone = 'America/Los_Angeles') {
+  constructor(name, timeZone = 'America/Los_Angeles', readSkewMs = 0) {
     this.name = name;
     this.timeZone = timeZone;
+    this.readSkewMs = readSkewMs;
     this.id = 'fake-spreadsheet-id';
     this.sheets = [];
     this.nextSheetId = 0;
@@ -480,8 +505,8 @@ export class FakeSpreadsheet {
   }
 }
 
-export function createSpreadsheetApp({ name = 'Print Desk inbox', timeZone } = {}) {
-  const ss = new FakeSpreadsheet(name, timeZone);
+export function createSpreadsheetApp({ name = 'Print Desk inbox', timeZone, readSkewMs } = {}) {
+  const ss = new FakeSpreadsheet(name, timeZone, readSkewMs);
   const ui = new FakeUi();
   const app = {
     getActiveSpreadsheet: () => ss,

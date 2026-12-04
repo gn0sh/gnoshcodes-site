@@ -17,7 +17,8 @@ const toRequester = (h, to = 'pat@example.com') => h.mail.state.sent.filter((m) 
 const toOwner = (h) => h.mail.state.sent.filter((m) => m.to === OWNER_EMAIL);
 const digests = (h) => toOwner(h).filter((m) => m.subject === 'Print desk digest');
 const msgRows = (h) => h.rows('messages');
-const isDate = (v) => Object.prototype.toString.call(v) === '[object Date]';
+// Times are ISO text in '@' cells (§5.2).
+const isTime = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v);
 const get = (h, t) => h.call({ v: 1, action: 'ticket.get', ticket: t.ticket, key: t.key });
 
 /** A ticket whose created email and first digest are already out, so tests see only what they cause. */
@@ -95,8 +96,8 @@ test('a status change stamps sys_status_changed_at and last_activity_at; other s
   tick(h);
   const row = h.rows('tickets')[0];
   assert.equal(row.sys_status_notified, 'reviewing');
-  assert.equal(row.sys_status_changed_at.getTime(), before + 3 * 60000);
-  assert.equal(row.last_activity_at.getTime(), before + 3 * 60000);
+  assert.equal(Date.parse(row.sys_status_changed_at), before + 3 * 60000);
+  assert.equal(Date.parse(row.last_activity_at), before + 3 * 60000);
   assert.equal(toRequester(h).length, 0);
   assert.equal(get(h, t).data.statusChangedAt, new Date(before + 3 * 60000).toISOString().replace('.000Z', 'Z'));
 });
@@ -106,11 +107,11 @@ test('done sets sys_closed_at, cancelled keeps it, reopening clears it (§11.1)'
   h.uiEdit('tickets', t.row, 'status', 'done');
   tick(h);
   const closed = h.rows('tickets')[0].sys_closed_at;
-  assert.ok(isDate(closed));
+  assert.ok(isTime(closed));
   h.clock.advanceDays(1);
   h.uiEdit('tickets', t.row, 'status', 'cancelled');
   tick(h);
-  assert.equal(h.rows('tickets')[0].sys_closed_at.getTime(), closed.getTime());
+  assert.equal(h.rows('tickets')[0].sys_closed_at, closed);
   h.uiEdit('tickets', t.row, 'status', 'waiting');
   tick(h);
   assert.equal(h.rows('tickets')[0].sys_closed_at, '');
@@ -166,7 +167,7 @@ test('AC-15: a desk reply Brian types in the Sheets UI is emailed once, signed, 
   assert.ok(mails[0].body.startsWith(`New message on ticket #${t.ticket}:\n\nPrinting it in PETG today.\n\nYour ticket page:\n${t.url}`));
   const m = msgRows(h)[row - 2];
   assert.match(m.sys_msg_id, /^[0-9a-f]{32}$/);
-  assert.ok(isDate(m.created_at) && isDate(m.sys_emailed_at));
+  assert.ok(isTime(m.created_at) && isTime(m.sys_emailed_at));
   assert.equal(get(h, t).data.messages.at(-1).body, 'Printing it in PETG today.');
   tick(h);
   h.clock.advanceMinutes(15);
@@ -280,7 +281,7 @@ test('row identity: the messages tab is sorted while tick picks rows up; each id
   h.context.randomHex_ = real;
   const rows = msgRows(h);
   assert.equal(rows[0].body, 'second', 'the sort happened');
-  assert.ok(rows.every((m) => /^[0-9a-f]{32}$/.test(m.sys_msg_id) && isDate(m.created_at)));
+  assert.ok(rows.every((m) => /^[0-9a-f]{32}$/.test(m.sys_msg_id) && isTime(m.created_at)));
   assert.notEqual(rows[0].sys_msg_id, rows[1].sys_msg_id);
 });
 
@@ -363,7 +364,7 @@ test('digest: at most one an hour, only when there is news, never with OWNER_DIG
   assert.ok(first.includes('Files: https://drive.google.com/drive/folders/'));
   assert.ok(first.includes('Open the inbox: https://docs.google.com/spreadsheets/'));
   assert.ok(!first.includes(a.key), 'no link keys');
-  assert.ok(isDate(h.rows('tickets')[0].sys_owner_notified_at));
+  assert.ok(isTime(h.rows('tickets')[0].sys_owner_notified_at));
 
   makeTicket(h, { email: 'sam@example.com' });
   h.clock.advanceMinutes(30);

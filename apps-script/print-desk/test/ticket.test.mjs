@@ -193,7 +193,7 @@ test('AC-11: a reply is stored as a requester row and returned; cleaned; last_ac
   const row = h.rows('messages')[0];
   assert.deepEqual([row.ticket, row.author, row.body, row.sys_msg_id], [1101, 'requester', 'Could it be a bit thicker?\nThanks', id.toLowerCase()]);
   assert.equal(row.sys_emailed_at, '');
-  assert.equal(h.rows('tickets')[0].last_activity_at.getTime(), h.clock.now());
+  assert.equal(Date.parse(h.rows('tickets')[0].last_activity_at), h.clock.now());
   assert.deepEqual(get(h, t.ticket, t.key).data.messages, [res.data.message]);
 });
 

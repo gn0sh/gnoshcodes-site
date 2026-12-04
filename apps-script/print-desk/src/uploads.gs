@@ -101,7 +101,7 @@ function actionUploadStart_(req) {
     bytes_received: 0,
     status: 'open',
     drive_file_id: '',
-    created_at: new Date(),
+    created_at: cellTime_(),
   });
   setProp_(PROP.UPLOAD_URI_PREFIX + uploadId, started.uri);
   return { uploadId: uploadId, chunkSize: LIMITS.chunkSize };

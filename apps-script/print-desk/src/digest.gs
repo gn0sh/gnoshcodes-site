@@ -252,13 +252,14 @@ function digestBody_(d) {
 function markDigestSent_(d) {
   const now = new Date();
   setProp_(PROP.LAST_DIGEST_AT, now.getTime());
+  const at = cellTime_(now);
   const tickets = requireTable_('tickets');
   d.newTickets.forEach(function (t) {
-    tickets.setByKey('ticket', t.n, t.row, { sys_owner_notified_at: now });
+    tickets.setByKey('ticket', t.n, t.row, { sys_owner_notified_at: at });
   });
   const messages = requireTable_('messages');
   d.replies.forEach(function (r) {
-    messages.setByKey(['ticket', 'sys_msg_id'], [r.ticket, r.id], r.row, { sys_emailed_at: now });
+    messages.setByKey(['ticket', 'sys_msg_id'], [r.ticket, r.id], r.row, { sys_emailed_at: at });
   });
   try {
     setProp_(PROP.DIGEST_SEEN, JSON.stringify(d.seen));
