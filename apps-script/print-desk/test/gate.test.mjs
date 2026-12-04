@@ -215,6 +215,8 @@ test('lockout email: at most one per 24 h (3 locks -> 1 email), to the owner, wi
   assert.equal(m.lockHeld, false, 'sent after the script lock is released');
   assert.ok(!m.body.includes(TEST_PIN) && !m.body.includes(WRONG));
   assert.match(m.body, /Unlock the gate/);
+  assert.match(m.body, /choose\nPrint desk > Set or change the PIN\. Use 8\+ characters or a short phrase\. Changing it signs everyone out\./);
+  assert.ok(!/Project Settings|Script properties|PRINT_DESK_PIN/.test(m.body), 'no editor path, no property name');
   const outbox = h.rows('outbox');
   assert.equal(outbox.length, 1);
   assert.equal(outbox[0].kind, 'lockout');
