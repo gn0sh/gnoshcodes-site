@@ -143,7 +143,8 @@ and logs `TZ_CHECK` (a Date round trip through a spare log cell, before and afte
   `uploads.gs` (`uploads.created_at`). Guards in `sheet.gs`: `cellValue_` turns any Date bound for a time column into
   text; `setByKey`/`setCell` make the cell `@` first (`ensureTextCell_`); `append` and `logEvent_` format the next row
   first and grow a full tab (`prepareAppend_`). `setup()`: `formatTab_` (columns `@`), `migrateTimeCells_` (legacy
-  Dates to text, under the lock, corrected by the "before" `TZ_CHECK` skew).
+  Dates to text under the tick claim and the lock, only cells still holding the Date read, corrected by the "before"
+  `TZ_CHECK` skew; time columns are formatted `@` only below the data).
 - *Reads (`cellDate_`):* `renderOwnerMail_` (lockout/sharing/storage time); `outboxClaimable_` (claim staleness);
   `actionSubmit_` same-email-today limit and `actionTicketReply_` per-ticket-today limit; `ticketView_` (`createdAt`,
   `statusChangedAt`); `visibleMessages_` and the reply result (message `at`); `collectDigest_` (drafts, stuck uploads,

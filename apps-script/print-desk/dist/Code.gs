@@ -2239,43 +2239,97 @@ function ensureTab_(ss, name, changes, skewMs) {
 /**
  * One-time move to text times (§5.2): Date cells in a time column (written before 2026-12-04) become ISO text in '@'
  * cells, corrected by the "before" TZ_CHECK skew (true instant = read - skew; null = not measured, kept as read).
- * A column with no Dates costs one read and no lock. Otherwise, under the script lock so no desk write lands between
- * the read and the write: read the column once, convert, write it once. Lock busy: MIGRATE_SKIPPED, and the next
- * setup run finishes it (cellDate_ reads the Date cells meanwhile).
+ * A tab with no Dates costs one read per time column. Otherwise it takes the tick claim (TICK_RUNNING_AT, so no tick
+ * runs meanwhile) and, per column, the script lock; either busy: MIGRATE_SKIPPED, and the next setup run finishes it
+ * (cellDate_ reads the Date cells meanwhile). Only cells that were Dates are written, and only while they still hold
+ * the same Date, so an edit or a row move between the read and the write is never undone.
  */
 function migrateTimeCells_(sheet, name, changes, skewMs) {
   const cols = headerMap_(sheet);
-  const hasDates = function (values) {
-    return values.some(function (row) {
-      return isDate_(row[0]);
-    });
-  };
-  (TIME_COLUMNS[name] || []).forEach(function (h) {
-    if (!cols[h] || sheet.getLastRow() < 2) return;
-    if (!hasDates(sheet.getRange(2, cols[h], sheet.getLastRow() - 1, 1).getValues())) return;
-    try {
-      withScriptLock_(function () {
-        const range = sheet.getRange(2, cols[h], sheet.getLastRow() - 1, 1);
-        let moved = 0;
-        const out = range.getValues().map(function (row) {
-          const v = row[0];
-          if (!isDate_(v)) return [v];
-          moved += 1;
-          return [cellTime_(skewMs === null ? v : new Date(v.getTime() - skewMs))];
-        });
-        if (!moved) return;
-        range.setNumberFormat('@');
-        range.setValues(out);
-        changes.push(
-          name + '.' + h + ' ' + moved + ' dates to text (' +
-            (skewMs === null ? 'skew not measured, kept as read' : 'corrected by skew_min ' + skewMs / 60000) + ')',
-        );
+  const pending = (TIME_COLUMNS[name] || []).filter(function (h) {
+    if (!cols[h] || sheet.getLastRow() < 2) return false;
+    return sheet
+      .getRange(2, cols[h], sheet.getLastRow() - 1, 1)
+      .getValues()
+      .some(function (row) {
+        return isDate_(row[0]);
       });
-    } catch (err) {
-      if (!isDeskError_(err) || err.deskCode !== 'BUSY') throw err;
-      logEvent_({ level: 'warn', action: 'setup', code: 'MIGRATE_SKIPPED', detail: name + '.' + h + ' busy; the next setup run moves it' });
-    }
   });
+  if (!pending.length) return;
+  const skipped = function (what, why) {
+    logEvent_({ level: 'warn', action: 'setup', code: 'MIGRATE_SKIPPED', detail: what + ' ' + why + '; the next setup run moves it' });
+  };
+  const claim = claimJob_(PROP.TICK_RUNNING_AT);
+  if (!claim) return skipped(name + '.' + pending.join(','), 'tick running');
+  try {
+    pending.forEach(function (h) {
+      try {
+        withScriptLock_(function () {
+          migrateTimeColumn_(sheet, name, h, cols[h], changes, skewMs);
+        });
+      } catch (err) {
+        if (!isDeskError_(err) || err.deskCode !== 'BUSY') throw err;
+        skipped(name + '.' + h, 'busy');
+      }
+    });
+  } finally {
+    releaseJob_(PROP.TICK_RUNNING_AT, claim);
+  }
+}
+
+/** One column, under the lock: each run of Date cells is re-read just before it is written, cell by cell if any moved. */
+function migrateTimeColumn_(sheet, name, h, col, changes, skewMs) {
+  const last = sheet.getLastRow();
+  if (last < 2) return;
+  const before = sheet.getRange(2, col, last - 1, 1).getValues();
+  const toText = function (d) {
+    return cellTime_(skewMs === null ? d : new Date(d.getTime() - skewMs));
+  };
+  const same = function (v, i) {
+    return isDate_(v) && v.getTime() === before[i][0].getTime();
+  };
+  let moved = 0;
+  let left = 0;
+  let i = 0;
+  while (i < before.length) {
+    if (!isDate_(before[i][0])) {
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < before.length && isDate_(before[j + 1][0])) j += 1;
+    const run = sheet.getRange(i + 2, col, j - i + 1, 1);
+    const now = run.getValues();
+    const start = i;
+    if (now.every(function (r, k) {
+      return same(r[0], start + k);
+    })) {
+      run.setNumberFormat('@');
+      run.setValues(now.map(function (r) {
+        return [toText(r[0])];
+      }));
+      moved += now.length;
+    } else {
+      for (let k = start; k <= j; k += 1) {
+        const cell = sheet.getRange(k + 2, col);
+        const v = cell.getValue();
+        if (!same(v, k)) {
+          left += 1;
+          continue;
+        }
+        cell.setNumberFormat('@');
+        cell.setValue(toText(v));
+        moved += 1;
+      }
+    }
+    i = j + 1;
+  }
+  if (!moved) return;
+  changes.push(
+    name + '.' + h + ' ' + moved + ' dates to text (' +
+      (skewMs === null ? 'skew not measured, kept as read' : 'corrected by skew_min ' + skewMs / 60000) + ')' +
+      (left ? ', ' + left + ' changed meanwhile, left for the next run' : ''),
+  );
 }
 
 /** Formats are set every run; setting the same format or rule again is a no-op, so this stays idempotent. */
@@ -2285,8 +2339,15 @@ function formatTab_(sheet, name) {
   const dataRows = Math.max(sheet.getMaxRows() - 1, 1);
   sheet.getRange(1, 1, 1, lastCol).setFontWeight('bold');
   if (sheet.getFrozenRows() !== 1) sheet.setFrozenRows(1);
-  (TEXT_COLUMNS[name] || []).concat(TIME_COLUMNS[name] || []).forEach(function (h) {
+  (TEXT_COLUMNS[name] || []).forEach(function (h) {
     if (cols[h]) sheet.getRange(2, cols[h], dataRows, 1).setNumberFormat('@');
+  });
+  // Time columns: only the rows below the data, so a legacy Date cell the migration left is never re-formatted
+  // under its value; rows in use got '@' when their time was written (ensureTextCell_, prepareAppend_, migration).
+  const firstFree = Math.max(sheet.getLastRow() + 1, 2);
+  const freeRows = sheet.getMaxRows() - firstFree + 1;
+  (TIME_COLUMNS[name] || []).forEach(function (h) {
+    if (cols[h] && freeRows > 0) sheet.getRange(firstFree, cols[h], freeRows, 1).setNumberFormat('@');
   });
   if (name === 'tickets') {
     const statusRule = SpreadsheetApp.newDataValidation()

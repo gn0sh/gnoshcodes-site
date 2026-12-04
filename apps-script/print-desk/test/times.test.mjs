@@ -183,7 +183,7 @@ test('the move to text skips a column when the script lock is busy (MIGRATE_SKIP
   h.fn('setup')();
   const at = Date.UTC(2026, 11, 4, 6, 53, 31, 0);
   legacyOutboxRow(h, at);
-  h.lock.state.busyQueue = [true]; // the first lock taken is outbox.created_at's
+  h.lock.state.busyQueue = [false, true]; // the tick claim is taken, then outbox.created_at's lock is busy
   h.fn('setup')();
   const isDateCell = (v) => Object.prototype.toString.call(v) === '[object Date]';
   assert.ok(isDateCell(h.rows('outbox')[0].created_at), 'left as a Date (still read by cellDate_)');
@@ -191,6 +191,64 @@ test('the move to text skips a column when the script lock is busy (MIGRATE_SKIP
   assert.match(h.rows('log').find((r) => r.code === 'MIGRATE_SKIPPED').detail, /^outbox\.created_at busy/);
   h.fn('setup')();
   assert.equal(h.rows('outbox')[0].created_at, '2026-12-04T06:53:31.000Z');
+});
+
+test('the move to text waits while a tick holds its claim (MIGRATE_SKIPPED), then finishes and frees the claim', () => {
+  const h = createHarness();
+  h.fn('setup')();
+  legacyOutboxRow(h, Date.UTC(2026, 11, 4, 6, 53, 31, 0));
+  const tickClaim = `${h.clock.now()}:abcd`;
+  h.props.api.setProperty('TICK_RUNNING_AT', tickClaim);
+  h.fn('setup')();
+  assert.equal(Object.prototype.toString.call(h.rows('outbox')[0].created_at), '[object Date]', 'untouched');
+  assert.match(h.rows('log').find((r) => r.code === 'MIGRATE_SKIPPED').detail, /^outbox\.created_at,sent_at tick running/);
+  assert.equal(h.props.api.getProperty('TICK_RUNNING_AT'), tickClaim, "the tick's claim is left alone");
+  h.props.api.deleteProperty('TICK_RUNNING_AT');
+  h.fn('setup')();
+  assert.equal(h.rows('outbox')[0].created_at, '2026-12-04T06:53:31.000Z');
+  assert.equal(h.props.api.getProperty('TICK_RUNNING_AT'), null, 'setup released its own claim');
+});
+
+test('the move to text writes only cells still holding the Date it read: edits between read and write survive', () => {
+  const h = createHarness();
+  h.fn('setup')();
+  const at = Date.UTC(2026, 11, 4, 6, 0, 0, 0);
+  const outbox = h.sheet('outbox');
+  const col = headerCol(outbox, 'created_at');
+  // rows 2-4: Date, Date, ISO text (a row the new code wrote)
+  for (const [id, v] of [['r2', new Date(at)], ['r3', new Date(at + HOUR)], ['r4', '2026-12-04T09:00:00.000Z']]) {
+    h.apiAppend('outbox', { id, created_at: v, kind: 'lockout', status: 'sent' });
+  }
+  // Between the locked read of the column and the write, someone edits row 3 (a Date) and row 4 (text).
+  const edited = new Date(at + 5 * HOUR);
+  let columnReads = 0;
+  const getRange = outbox.getRange.bind(outbox);
+  outbox.getRange = (row, c, rows, cols) => {
+    const r = getRange(row, c, rows, cols);
+    if (row === 2 && c === col && rows === 3) {
+      const getValues = r.getValues.bind(r);
+      r.getValues = () => {
+        const v = getValues();
+        columnReads += 1;
+        if (columnReads === 2) {
+          // the second read is the one under the lock (the first is the unlocked scan)
+          getRange(3, col).setValue(edited);
+          getRange(4, col).setValue('2026-12-04T10:00:00.000Z');
+        }
+        return v;
+      };
+    }
+    return r;
+  };
+  h.fn('setup')();
+  outbox.getRange = getRange;
+  const rows = h.rows('outbox');
+  assert.equal(rows[0].created_at, '2026-12-04T06:00:00.000Z', 'the unchanged Date moved to text');
+  assert.equal(rows[1].created_at.getTime(), edited.getTime(), 'the Date edited meanwhile is not overwritten');
+  assert.equal(rows[2].created_at, '2026-12-04T10:00:00.000Z', 'the text edited meanwhile is not reverted');
+  assert.match(h.rows('log').findLast((r) => r.code === 'SETUP').detail, /outbox\.created_at 1 dates to text .*1 changed meanwhile, left for the next run/);
+  h.fn('setup')();
+  assert.equal(h.rows('outbox')[1].created_at, new Date(edited).toISOString(), 'the next run moves it');
 });
 
 test('outbox claim staleness reads ISO text: 5 minutes old is held, 11 minutes old is claimable', () => {
