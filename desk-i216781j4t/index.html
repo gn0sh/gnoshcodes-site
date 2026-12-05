@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://script.google.com https://script.googleusercontent.com; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0F1F3D">
+<title>Print desk · gnoshcodes</title>
+<link rel="icon" href="../favicon.ico" sizes="any">
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="desk.css">
+<script type="module" src="js/config.js"></script>
+<script src="js/theme.js"></script>
+<script type="module" src="js/form.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the desk</a>
+<header class="top">
+  <div class="wrap">
+    <p class="brand"><span class="wm">gnosh<b>codes</b></span> <span class="desk-name">print desk</span></p>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <h1>Ask for a 3D print</h1>
+  <p class="lede">Free prints for people Brian knows. Tell us what you need and you'll get a private link to follow it until it's ready to pick up.</p>
+
+  <section id="gate" class="card" aria-labelledby="gate-h">
+    <h2 id="gate-h">Enter the PIN</h2>
+    <p id="gate-reason" class="note" hidden></p>
+    <form id="gate-form" novalidate>
+      <div class="field">
+        <label for="pin">PIN</label>
+        <p class="hint" id="pin-hint">Brian gave you this with the desk address.</p>
+        <input id="pin" name="pin" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" aria-describedby="pin-hint gate-msg" required>
+        <p id="gate-msg" class="field-error" role="alert" hidden></p>
+      </div>
+      <div class="hp" aria-hidden="true">
+        <label for="gate-hp">Leave this empty</label>
+        <input id="gate-hp" name="website" type="text" tabindex="-1" autocomplete="off">
+      </div>
+      <button id="unlock" class="btn" type="submit">Open the desk</button>
+    </form>
+  </section>
+
+  <section id="request" aria-labelledby="request-h" hidden>
+    <h2 id="request-h" tabindex="-1">Your request</h2>
+    <p class="note">Fields marked <span class="req-mark">required</span> are needed. Everything else helps.</p>
+
+    <div id="error-summary" class="error-summary" role="alert" tabindex="-1" aria-labelledby="error-summary-h" hidden>
+      <h3 id="error-summary-h">Please fix these before sending</h3>
+      <ul id="error-summary-list"></ul>
+    </div>
+
+    <form id="request-form" novalidate>
+      <fieldset id="g-kind" class="field" aria-describedby="e-kind">
+        <legend>What kind of request? <span class="req-mark">required</span></legend>
+        <div class="choices">
+          <div class="choice"><input type="radio" id="f-kind-0" name="kind" value="new print"><label for="f-kind-0">Something new</label></div>
+          <div class="choice"><input type="radio" id="f-kind-1" name="kind" value="reprint"><label for="f-kind-1">Another copy of something</label></div>
+          <div class="choice"><input type="radio" id="f-kind-2" name="kind" value="fix"><label for="f-kind-2">Something broke or needs fixing</label></div>
+          <div class="choice"><input type="radio" id="f-kind-3" name="kind" value="other"><label for="f-kind-3">Just a question</label></div>
+        </div>
+        <p id="e-kind" class="field-error" hidden></p>
+      </fieldset>
+
+      <div class="field">
+        <label for="f-title">Title <span class="req-mark">required</span></label>
+        <p class="hint" id="h-title">A few words, like "Dishwasher rack clip".</p>
+        <input id="f-title" name="title" type="text" maxlength="120" autocomplete="off" aria-describedby="h-title e-title" required>
+        <p id="e-title" class="field-error" hidden></p>
+      </div>
+
+      <div class="field">
+        <label for="f-modelLink">Link to the model</label>
+        <p class="hint" id="h-modelLink">For example a Printables, MakerWorld or Thingiverse page. A new print needs a link or a model file.</p>
+        <input id="f-modelLink" name="modelLink" type="url" inputmode="url" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://" aria-describedby="h-modelLink e-modelLink">
+        <p id="e-modelLink" class="field-error" hidden></p>
+      </div>
+
+      <div class="field" id="g-model">
+        <label for="f-model">Model file</label>
+        <p class="hint" id="h-model">STL, 3MF or STEP, up to 25 MB. Use this instead of a link, or as well.</p>
+        <input id="f-model" name="modelFile" type="file" accept=".stl,.3mf,.step,.stp" aria-describedby="h-model e-model">
+        <ul id="model-list" class="file-list" aria-label="Model file"></ul>
+        <p id="e-model" class="field-error" hidden></p>
+      </div>
+
+      <div class="field" id="g-photos">
+        <label for="f-photos">Photos</label>
+        <p class="hint" id="h-photos">Up to 3, for example of the broken part. We make them smaller on your device before sending.</p>
+        <input id="f-photos" name="photoFiles" type="file" accept="image/*" multiple aria-describedby="h-photos h-photos-left e-photos">
+        <p id="h-photos-left" class="hint"></p>
+        <ul id="photo-list" class="file-list" aria-label="Photos"></ul>
+        <p id="e-photos" class="field-error" hidden></p>
+      </div>
+
+      <fieldset id="g-colors" class="field" aria-describedby="h-colors e-colors">
+        <legend>Colors</legend>
+        <p class="hint" id="h-colors">Pick up to 6, or Any color.</p>
+        <div class="choice choice-any"><input type="checkbox" id="f-color-any" name="colors" value="any" checked><label for="f-color-any">Any color</label></div>
+        <div id="swatches" class="swatches"></div>
+        <p id="e-colors" class="field-error" hidden></p>
+      </fieldset>
+
+      <div class="field">
+        <label for="f-colorNote">Color note</label>
+        <p class="hint" id="h-colorNote">For example "blue body, white lid".</p>
+        <input id="f-colorNote" name="colorNote" type="text" maxlength="200" autocomplete="off" aria-describedby="h-colorNote e-colorNote">
+        <p id="e-colorNote" class="field-error" hidden></p>
+      </div>
+
+      <div class="row">
+        <div class="field">
+          <label for="f-quantity">How many</label>
+          <input id="f-quantity" name="quantity" type="number" inputmode="numeric" min="1" max="20" step="1" value="1" aria-describedby="e-quantity">
+          <p id="e-quantity" class="field-error" hidden></p>
+        </div>
+        <div class="field">
+          <label for="f-needBy">Need it by</label>
+          <input id="f-needBy" name="needBy" type="date" aria-describedby="e-needBy">
+          <p id="e-needBy" class="field-error" hidden></p>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="f-size">Size</label>
+        <p class="hint" id="h-size">"As designed", or the size you need.</p>
+        <input id="f-size" name="size" type="text" maxlength="100" autocomplete="off" aria-describedby="h-size e-size">
+        <p id="e-size" class="field-error" hidden></p>
+      </div>
+
+      <div class="field">
+        <label for="f-notes">Notes</label>
+        <textarea id="f-notes" name="notes" rows="4" maxlength="2000" aria-describedby="e-notes"></textarea>
+        <p id="e-notes" class="field-error" hidden></p>
+      </div>
+
+      <div class="field">
+        <label for="f-name">Your name <span class="req-mark">required</span></label>
+        <input id="f-name" name="name" type="text" maxlength="80" autocomplete="name" aria-describedby="e-name" required>
+        <p id="e-name" class="field-error" hidden></p>
+      </div>
+
+      <div class="field">
+        <label for="f-email">Your email <span class="req-mark">required</span></label>
+        <p class="hint" id="h-email">We send your ticket link and updates here, and nowhere else.</p>
+        <input id="f-email" name="email" type="email" inputmode="email" maxlength="254" autocomplete="email" autocapitalize="off" spellcheck="false" aria-describedby="h-email e-email" required>
+        <p id="e-email" class="field-error" hidden></p>
+      </div>
+
+      <div class="hp" aria-hidden="true">
+        <label for="form-hp">Leave this empty</label>
+        <input id="form-hp" name="website" type="text" tabindex="-1" autocomplete="off">
+      </div>
+
+      <p id="form-error" class="form-error" role="alert" tabindex="-1" hidden></p>
+      <button id="send" class="btn" type="submit">Send request</button>
+    </form>
+    <p id="privacy" class="privacy">We keep your name, email, request and files to handle your print. Brian and his AI assistant can see them. Files are deleted 60 days after your ticket closes, and your name, email and messages a year after. To have them deleted sooner, say so in a reply on your ticket page.</p>
+  </section>
+
+  <section id="done" class="card" aria-labelledby="success-h" hidden></section>
+
+  <p id="status" class="status" role="status" aria-live="polite"></p>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <p>gnoshcodes doesn't charge for 3D prints.</p>
+  </div>
+</footer>
+</body>
+</html>

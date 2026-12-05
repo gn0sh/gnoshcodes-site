@@ -1,0 +1,1972 @@
+{
+  "contract": "print-desk API v1 (docs/architecture/print-desk.md §6)",
+  "notes": [
+    "Shared by the backend contract test (test/contract.test.mjs) and the dev stub (dev/stub.mjs). Edit the architecture first, then this file.",
+    "Contract test: each example is replayed against src/ in the harness after setup() with PRINT_DESK_PIN=test-pin-000000 plus its `given` fixtures; {{placeholders}} in the request come from those fixtures; `rawBody` is sent as-is.",
+    "Matching: same JSON shape and types everywhere; exact values for ok, error.code, error.message, error.scope and every path listed in `exact`.",
+    "Stub selection, first match wins: (1) GET /__stub/next?id=<example id> queues a one-shot answer; (2) ?example=<id> on the /exec URL; (3) any request string equal to \"stub:<CASE>\" picks <action>/<CASE> (or */<CASE>); (4) `stub.when` field matches; (5) a non-empty hp picks <action>/BOT_CHECK; (6) the action's `stub.default`.",
+    "`replay: false` marks an example the v1 backend never produces (kept so clients handle it); the contract test skips its replay.",
+    "Values here are fakes: the session, key, ids and timestamps are not real, and the only PIN is test-pin-000000."
+  ],
+  "examples": [
+    {
+      "id": "*/BAD_REQUEST-json",
+      "action": "*",
+      "title": "Body is not JSON",
+      "rawBody": "{not json",
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "BAD_REQUEST",
+          "message": "Something about that request wasn't right. Please reload the page and try again."
+        }
+      },
+      "given": [],
+      "exact": []
+    },
+    {
+      "id": "*/BAD_REQUEST-version",
+      "action": "*",
+      "title": "Unknown API version",
+      "request": {
+        "v": 2,
+        "action": "health"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "BAD_REQUEST",
+          "message": "Something about that request wasn't right. Please reload the page and try again."
+        }
+      },
+      "given": [],
+      "exact": []
+    },
+    {
+      "id": "*/BAD_REQUEST-action",
+      "action": "*",
+      "title": "Unknown action",
+      "request": {
+        "v": 1,
+        "action": "ticket.delete"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "BAD_REQUEST",
+          "message": "Something about that request wasn't right. Please reload the page and try again."
+        }
+      },
+      "given": [],
+      "exact": []
+    },
+    {
+      "id": "*/BAD_REQUEST-too-large",
+      "action": "*",
+      "title": "Body over 6,000,000 characters",
+      "rawBody": "{{oversize}}",
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "BAD_REQUEST",
+          "message": "Something about that request wasn't right. Please reload the page and try again."
+        }
+      },
+      "given": [],
+      "exact": []
+    },
+    {
+      "id": "*/INTERNAL",
+      "action": "*",
+      "title": "Unexpected exception (any action but health, which touches no service); ref matches a log row",
+      "given": [
+        "properties-broken"
+      ],
+      "request": {
+        "v": 1,
+        "action": "gate.unlock",
+        "pin": "test-pin-000000",
+        "hp": ""
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "INTERNAL",
+          "message": "Something went wrong.",
+          "ref": "1a2b3c4d"
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "health/ok",
+      "action": "health",
+      "title": "Liveness only (also GET /exec); says nothing about the gate",
+      "request": {
+        "v": 1,
+        "action": "health"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "service": "print-desk",
+          "v": 1
+        }
+      },
+      "exact": [
+        "data"
+      ],
+      "stub": {
+        "default": true
+      },
+      "given": []
+    },
+    {
+      "id": "health/ok-locked",
+      "action": "health",
+      "title": "Same answer while the gate is locked or closed (S1 finding 5)",
+      "given": [
+        "gate-locked"
+      ],
+      "request": {
+        "v": 1,
+        "action": "health"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "service": "print-desk",
+          "v": 1
+        }
+      },
+      "exact": [
+        "data"
+      ]
+    },
+    {
+      "id": "gate.unlock/ok",
+      "action": "gate.unlock",
+      "title": "Right PIN: a 2-hour session",
+      "request": {
+        "v": 1,
+        "action": "gate.unlock",
+        "pin": "test-pin-000000",
+        "hp": ""
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "session": "v1.eyJzaWQiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImlhdCI6MTc5NjMxMDAwMCwiZXhwIjoxNzk2MzE3MjAwfQ.WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlo",
+          "expiresAt": "2026-12-03T17:00:00Z",
+          "chunkSize": 4194304,
+          "limits": {
+            "modelMaxBytes": 26214400,
+            "photoMaxBytes": 2621440,
+            "maxPhotos": 3,
+            "noteMax": 2000
+          }
+        }
+      },
+      "exact": [
+        "data.chunkSize",
+        "data.limits"
+      ],
+      "stub": {
+        "default": true
+      },
+      "given": []
+    },
+    {
+      "id": "gate.unlock/BOT_CHECK",
+      "action": "gate.unlock",
+      "title": "Honeypot filled (not counted as a wrong PIN)",
+      "request": {
+        "v": 1,
+        "action": "gate.unlock",
+        "pin": "test-pin-000000",
+        "hp": "https://spam.example"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "BOT_CHECK",
+          "message": "Please check your request and try again in a moment."
+        }
+      },
+      "given": [],
+      "exact": []
+    },
+    {
+      "id": "gate.unlock/PIN_WRONG",
+      "action": "gate.unlock",
+      "title": "Wrong PIN",
+      "request": {
+        "v": 1,
+        "action": "gate.unlock",
+        "pin": "stub:PIN_WRONG",
+        "hp": ""
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "PIN_WRONG",
+          "message": "That PIN didn't work."
+        }
+      },
+      "given": [],
+      "exact": []
+    },
+    {
+      "id": "gate.unlock/GATE_LOCKED",
+      "action": "gate.unlock",
+      "title": "Locked after 5 wrong PINs in 15 minutes; even the right PIN is refused",
+      "given": [
+        "gate-locked"
+      ],
+      "request": {
+        "v": 1,
+        "action": "gate.unlock",
+        "pin": "test-pin-000000",
+        "hp": ""
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "GATE_LOCKED",
+          "message": "The desk is locked for a while after too many wrong PINs. Please try again after the time shown.",
+          "retryAfter": "2026-12-03T16:00:00Z"
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "gate.unlock/GATE_CLOSED",
+      "action": "gate.unlock",
+      "title": "PIN unset or short, or DESK_OPEN=false",
+      "given": [
+        "gate-closed"
+      ],
+      "request": {
+        "v": 1,
+        "action": "gate.unlock",
+        "pin": "test-pin-000000",
+        "hp": ""
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "GATE_CLOSED",
+          "message": "The desk is closed right now."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "gate.unlock/GATE_CLOSED-weak-pin",
+      "action": "gate.unlock",
+      "title": "The PIN property is weak (e.g. 123456): the desk stays closed (S1 finding 7)",
+      "given": [
+        "pin-weak"
+      ],
+      "request": {
+        "v": 1,
+        "action": "gate.unlock",
+        "pin": "stub:GATE_CLOSED-weak-pin",
+        "hp": ""
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "GATE_CLOSED",
+          "message": "The desk is closed right now."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "gate.unlock/BUSY",
+      "action": "gate.unlock",
+      "title": "Script lock not free within 10 s; retry once after 2 s",
+      "given": [
+        "lock-busy"
+      ],
+      "request": {
+        "v": 1,
+        "action": "gate.unlock",
+        "pin": "test-pin-000000",
+        "hp": ""
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "BUSY",
+          "message": "The desk is busy. Please try again in a moment."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.start/ok",
+      "action": "upload.start",
+      "title": "Model upload accepted",
+      "given": [
+        "session"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.start",
+        "session": "{{session}}",
+        "role": "model",
+        "name": "clip.stl",
+        "size": 5000000
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "uploadId": "9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+          "chunkSize": 4194304
+        }
+      },
+      "exact": [
+        "data.chunkSize"
+      ],
+      "stub": {
+        "default": true
+      }
+    },
+    {
+      "id": "upload.start/SESSION_INVALID",
+      "action": "upload.start",
+      "title": "Bad signature or PIN changed",
+      "request": {
+        "v": 1,
+        "action": "upload.start",
+        "session": "stub:SESSION_INVALID",
+        "role": "model",
+        "name": "clip.stl",
+        "size": 5000000
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "SESSION_INVALID",
+          "message": "Please enter the PIN again."
+        }
+      },
+      "given": [],
+      "exact": []
+    },
+    {
+      "id": "upload.start/SESSION_EXPIRED",
+      "action": "upload.start",
+      "title": "Past expiresAt",
+      "given": [
+        "session-expired"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.start",
+        "session": "{{session}}",
+        "role": "model",
+        "name": "clip.stl",
+        "size": 5000000
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "SESSION_EXPIRED",
+          "message": "Your session ran out. Please enter the PIN again."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.start/SESSION_USED",
+      "action": "upload.start",
+      "title": "This session already made a ticket",
+      "given": [
+        "session-used"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.start",
+        "session": "{{session}}",
+        "role": "photo",
+        "name": "photo.jpg",
+        "size": 900000
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "SESSION_USED",
+          "message": "This session already sent a request. Please enter the PIN again to send another."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.start/VALIDATION",
+      "action": "upload.start",
+      "title": "Unknown role",
+      "given": [
+        "session"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.start",
+        "session": "{{session}}",
+        "role": "stub:VALIDATION",
+        "name": "clip.stl",
+        "size": 5000000
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "VALIDATION",
+          "message": "Please check the marked fields.",
+          "fields": {
+            "role": "invalid"
+          }
+        }
+      },
+      "exact": [
+        "error.fields"
+      ]
+    },
+    {
+      "id": "upload.start/FILE_TYPE",
+      "action": "upload.start",
+      "title": "Extension not allowed for the role",
+      "given": [
+        "session"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.start",
+        "session": "{{session}}",
+        "role": "model",
+        "name": "stub:FILE_TYPE",
+        "size": 5000000
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "FILE_TYPE",
+          "message": "That file type isn't accepted."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.start/FILE_TOO_BIG",
+      "action": "upload.start",
+      "title": "Over the role maximum (model 26,214,400 bytes)",
+      "given": [
+        "session"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.start",
+        "session": "{{session}}",
+        "role": "model",
+        "name": "big.stl",
+        "size": 26214401
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "FILE_TOO_BIG",
+          "message": "That file is too big."
+        }
+      },
+      "stub": {
+        "when": {
+          "size": 26214401
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.start/RATE_LIMITED-session",
+      "action": "upload.start",
+      "title": "Per-session cap (8 starts or 40 MB declared)",
+      "given": [
+        "session-upload-cap"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.start",
+        "session": "{{session}}",
+        "role": "photo",
+        "name": "photo.jpg",
+        "size": 900000
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "RATE_LIMITED",
+          "message": "You've reached today's limit. Please try again tomorrow.",
+          "scope": "session"
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.start/RATE_LIMITED-day",
+      "action": "upload.start",
+      "title": "Daily upload bytes cap",
+      "given": [
+        "session",
+        "day-uploads-full"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.start",
+        "session": "{{session}}",
+        "role": "model",
+        "name": "clip.stl",
+        "size": 5000000
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "RATE_LIMITED",
+          "message": "You've reached today's limit. Please try again tomorrow.",
+          "scope": "day"
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.start/BUSY",
+      "action": "upload.start",
+      "title": "Script lock busy",
+      "given": [
+        "session",
+        "lock-busy"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.start",
+        "session": "{{session}}",
+        "role": "model",
+        "name": "clip.stl",
+        "size": 5000000
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "BUSY",
+          "message": "The desk is busy. Please try again in a moment."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.start/UPLOAD_FAILED",
+      "action": "upload.start",
+      "title": "Drive refused to start the upload session (or returned a URI that fails the prefix check); try again",
+      "given": [
+        "session",
+        "drive-fails-start"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.start",
+        "session": "{{session}}",
+        "role": "model",
+        "name": "clip.stl",
+        "size": 5000000
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "UPLOAD_FAILED",
+          "message": "That upload failed. Please add the file again."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.chunk/ok",
+      "action": "upload.chunk",
+      "title": "A full chunk landed; more to come",
+      "given": [
+        "session",
+        "upload-open:model"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.chunk",
+        "session": "{{session}}",
+        "uploadId": "{{uploadId}}",
+        "offset": 0,
+        "data": "{{chunk0}}"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "received": 4194304,
+          "complete": false
+        }
+      },
+      "exact": [
+        "data"
+      ],
+      "stub": {
+        "default": true
+      }
+    },
+    {
+      "id": "upload.chunk/ok-last",
+      "action": "upload.chunk",
+      "title": "Last chunk: the file is complete in Drive",
+      "given": [
+        "session",
+        "upload-mid:model"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.chunk",
+        "session": "{{session}}",
+        "uploadId": "{{uploadId}}",
+        "offset": 4194304,
+        "data": "{{chunk1}}"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "received": 5000000,
+          "complete": true
+        }
+      },
+      "exact": [
+        "data"
+      ]
+    },
+    {
+      "id": "upload.chunk/SESSION_INVALID",
+      "action": "upload.chunk",
+      "title": "Bad session",
+      "request": {
+        "v": 1,
+        "action": "upload.chunk",
+        "session": "stub:SESSION_INVALID",
+        "uploadId": "9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+        "offset": 0,
+        "data": "AAAA"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "SESSION_INVALID",
+          "message": "Please enter the PIN again."
+        }
+      },
+      "given": [],
+      "exact": []
+    },
+    {
+      "id": "upload.chunk/SESSION_EXPIRED",
+      "action": "upload.chunk",
+      "title": "Session ran out mid-upload",
+      "given": [
+        "session",
+        "upload-open:model",
+        "session-expired"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.chunk",
+        "session": "{{session}}",
+        "uploadId": "{{uploadId}}",
+        "offset": 0,
+        "data": "{{chunk0}}"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "SESSION_EXPIRED",
+          "message": "Your session ran out. Please enter the PIN again."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.chunk/UPLOAD_NOT_FOUND",
+      "action": "upload.chunk",
+      "title": "Unknown, another session's, or failed upload",
+      "given": [
+        "session"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.chunk",
+        "session": "{{session}}",
+        "uploadId": "stub:UPLOAD_NOT_FOUND",
+        "offset": 0,
+        "data": "AAAA"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "UPLOAD_NOT_FOUND",
+          "message": "That upload was lost. Please add the file again."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.chunk/UPLOAD_OFFSET",
+      "action": "upload.chunk",
+      "title": "Chunk already landed (lost response): continue from expectedOffset",
+      "given": [
+        "session",
+        "upload-mid:model"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.chunk",
+        "session": "{{session}}",
+        "uploadId": "{{uploadId}}",
+        "offset": 0,
+        "data": "{{chunk0}}"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "UPLOAD_OFFSET",
+          "message": "Resuming the upload.",
+          "expectedOffset": 4194304
+        }
+      },
+      "exact": [
+        "error.expectedOffset"
+      ]
+    },
+    {
+      "id": "upload.chunk/FILE_TYPE",
+      "action": "upload.chunk",
+      "title": "First bytes don't match the extension (a JPEG named .stl); never forwarded to Drive",
+      "given": [
+        "session",
+        "upload-open:jpeg-as-stl"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.chunk",
+        "session": "{{session}}",
+        "uploadId": "{{uploadId}}",
+        "offset": 0,
+        "data": "{{chunk0}}"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "FILE_TYPE",
+          "message": "That file type isn't accepted."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.chunk/FILE_TOO_BIG",
+      "action": "upload.chunk",
+      "title": "More bytes than declared in upload.start",
+      "given": [
+        "session",
+        "upload-open:small-stl"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.chunk",
+        "session": "{{session}}",
+        "uploadId": "{{uploadId}}",
+        "offset": 0,
+        "data": "{{chunkTooBig}}"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "FILE_TOO_BIG",
+          "message": "That file is too big."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.chunk/UPLOAD_FAILED",
+      "action": "upload.chunk",
+      "title": "Drive error: restart this file from upload.start",
+      "given": [
+        "session",
+        "upload-open:model",
+        "drive-fails-next-chunk"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.chunk",
+        "session": "{{session}}",
+        "uploadId": "{{uploadId}}",
+        "offset": 0,
+        "data": "{{chunk0}}"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "UPLOAD_FAILED",
+          "message": "That upload failed. Please add the file again."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.chunk/BUSY",
+      "action": "upload.chunk",
+      "title": "Another chunk of this upload is in flight; retry once after 2 s",
+      "given": [
+        "session",
+        "upload-open:model",
+        "chunk-in-flight"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.chunk",
+        "session": "{{session}}",
+        "uploadId": "{{uploadId}}",
+        "offset": 0,
+        "data": "{{chunk0}}"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "BUSY",
+          "message": "The desk is busy. Please try again in a moment."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "upload.chunk/RATE_LIMITED-day",
+      "action": "upload.chunk",
+      "title": "Today's upload bytes are used up (reserved past cap + 40 MiB); the upload is failed: don't resume or restart it today",
+      "given": [
+        "session",
+        "upload-open:model",
+        "day-uploads-reserved-full"
+      ],
+      "request": {
+        "v": 1,
+        "action": "upload.chunk",
+        "session": "{{session}}",
+        "uploadId": "{{uploadId}}",
+        "offset": 0,
+        "data": "{{chunk0}}"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "RATE_LIMITED",
+          "message": "You've reached today's limit. Please try again tomorrow.",
+          "scope": "day"
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "submit/ok",
+      "action": "submit",
+      "title": "Ticket created and the created email sent",
+      "given": [
+        "session",
+        "upload-complete:model"
+      ],
+      "request": {
+        "v": 1,
+        "action": "submit",
+        "session": "{{session}}",
+        "hp": "",
+        "request": {
+          "kind": "new print",
+          "title": "Dishwasher rack clip",
+          "modelLink": "",
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "quantity": 2,
+          "size": "as designed",
+          "needBy": "2026-12-20",
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "email": "pat@example.com"
+        },
+        "uploads": [
+          "{{uploadId}}"
+        ]
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 1101,
+          "url": "https://gnoshcodes.com/desk-SLUG/ticket.html#1101.Zq3x9TbR2mWk7NpL4vYc8A",
+          "emailed": true,
+          "replayed": false
+        }
+      },
+      "exact": [
+        "data.ticket",
+        "data.emailed",
+        "data.replayed"
+      ],
+      "stub": {
+        "default": true
+      }
+    },
+    {
+      "id": "submit/ok-not-emailed",
+      "action": "submit",
+      "title": "Ticket created; email queued (quota or MailApp error)",
+      "given": [
+        "session",
+        "upload-complete:model",
+        "mail-quota-low"
+      ],
+      "request": {
+        "v": 1,
+        "action": "submit",
+        "session": "{{session}}",
+        "hp": "",
+        "request": {
+          "kind": "new print",
+          "title": "Dishwasher rack clip",
+          "modelLink": "",
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "quantity": 2,
+          "size": "as designed",
+          "needBy": "2026-12-20",
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "email": "pat@example.com"
+        },
+        "uploads": [
+          "{{uploadId}}"
+        ]
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 1101,
+          "url": "https://gnoshcodes.com/desk-SLUG/ticket.html#1101.Zq3x9TbR2mWk7NpL4vYc8A",
+          "emailed": false,
+          "replayed": false
+        }
+      },
+      "exact": [
+        "data.ticket",
+        "data.emailed",
+        "data.replayed"
+      ]
+    },
+    {
+      "id": "submit/ok-replayed",
+      "action": "submit",
+      "title": "Same session again (lost response): same ticket, nothing changed",
+      "given": [
+        "session-used"
+      ],
+      "request": {
+        "v": 1,
+        "action": "submit",
+        "session": "{{session}}",
+        "hp": "",
+        "request": {
+          "kind": "new print",
+          "title": "Dishwasher rack clip",
+          "modelLink": "",
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "quantity": 2,
+          "size": "as designed",
+          "needBy": "2026-12-20",
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "email": "pat@example.com"
+        },
+        "uploads": []
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 1101,
+          "url": "https://gnoshcodes.com/desk-SLUG/ticket.html#1101.Zq3x9TbR2mWk7NpL4vYc8A",
+          "emailed": true,
+          "replayed": true
+        }
+      },
+      "exact": [
+        "data.ticket",
+        "data.replayed"
+      ]
+    },
+    {
+      "id": "submit/SESSION_INVALID",
+      "action": "submit",
+      "title": "Bad session: ask for the PIN again, keep the form",
+      "request": {
+        "v": 1,
+        "action": "submit",
+        "session": "stub:SESSION_INVALID",
+        "hp": "",
+        "request": {
+          "kind": "new print",
+          "title": "Dishwasher rack clip",
+          "modelLink": "",
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "quantity": 2,
+          "size": "as designed",
+          "needBy": "2026-12-20",
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "email": "pat@example.com"
+        },
+        "uploads": []
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "SESSION_INVALID",
+          "message": "Please enter the PIN again."
+        }
+      },
+      "given": [],
+      "exact": []
+    },
+    {
+      "id": "submit/SESSION_EXPIRED",
+      "action": "submit",
+      "title": "Session ran out while filling the form",
+      "given": [
+        "session-expired"
+      ],
+      "request": {
+        "v": 1,
+        "action": "submit",
+        "session": "{{session}}",
+        "hp": "",
+        "request": {
+          "kind": "new print",
+          "title": "Dishwasher rack clip",
+          "modelLink": "",
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "quantity": 2,
+          "size": "as designed",
+          "needBy": "2026-12-20",
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "email": "pat@example.com"
+        },
+        "uploads": []
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "SESSION_EXPIRED",
+          "message": "Your session ran out. Please enter the PIN again."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "submit/BOT_CHECK",
+      "action": "submit",
+      "title": "Honeypot filled",
+      "given": [
+        "session"
+      ],
+      "request": {
+        "v": 1,
+        "action": "submit",
+        "session": "{{session}}",
+        "hp": "https://spam.example",
+        "request": {
+          "kind": "new print",
+          "title": "Dishwasher rack clip",
+          "modelLink": "",
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "quantity": 2,
+          "size": "as designed",
+          "needBy": "2026-12-20",
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "email": "pat@example.com"
+        },
+        "uploads": []
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "BOT_CHECK",
+          "message": "Please check your request and try again in a moment."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "submit/BOT_CHECK-too-fast",
+      "action": "submit",
+      "title": "Less than 15 s after gate.unlock (server-side)",
+      "given": [
+        "session-too-fast"
+      ],
+      "request": {
+        "v": 1,
+        "action": "submit",
+        "session": "{{session}}",
+        "hp": "",
+        "request": {
+          "kind": "new print",
+          "title": "Dishwasher rack clip",
+          "modelLink": "https://www.printables.com/model/1",
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "quantity": 2,
+          "size": "as designed",
+          "needBy": "2026-12-20",
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "email": "pat@example.com"
+        },
+        "uploads": []
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "BOT_CHECK",
+          "message": "Please check your request and try again in a moment."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "submit/VALIDATION",
+      "action": "submit",
+      "title": "Field errors, keyed by request field name",
+      "given": [
+        "session"
+      ],
+      "request": {
+        "v": 1,
+        "action": "submit",
+        "session": "{{session}}",
+        "hp": "",
+        "request": {
+          "kind": "new print",
+          "title": "",
+          "modelLink": "",
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "quantity": 2,
+          "size": "as designed",
+          "needBy": "2026-12-20",
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "email": "stub:VALIDATION"
+        },
+        "uploads": []
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "VALIDATION",
+          "message": "Please check the marked fields.",
+          "fields": {
+            "title": "required",
+            "email": "invalid",
+            "modelLink": "required"
+          }
+        }
+      },
+      "exact": [
+        "error.fields"
+      ]
+    },
+    {
+      "id": "submit/UPLOAD_INCOMPLETE",
+      "action": "submit",
+      "title": "An upload isn't complete or isn't this session's",
+      "given": [
+        "session",
+        "upload-mid:model"
+      ],
+      "request": {
+        "v": 1,
+        "action": "submit",
+        "session": "{{session}}",
+        "hp": "",
+        "request": {
+          "kind": "new print",
+          "title": "Dishwasher rack clip",
+          "modelLink": "",
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "quantity": 2,
+          "size": "as designed",
+          "needBy": "2026-12-20",
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "email": "pat@example.com"
+        },
+        "uploads": [
+          "{{uploadId}}"
+        ]
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "UPLOAD_INCOMPLETE",
+          "message": "Some files didn't finish uploading. Please add them again.",
+          "uploadIds": [
+            "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+          ]
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "submit/RATE_LIMITED-day",
+      "action": "submit",
+      "title": "Daily ticket cap reached",
+      "given": [
+        "session",
+        "upload-complete:model",
+        "day-tickets-full"
+      ],
+      "request": {
+        "v": 1,
+        "action": "submit",
+        "session": "{{session}}",
+        "hp": "",
+        "request": {
+          "kind": "new print",
+          "title": "Dishwasher rack clip",
+          "modelLink": "",
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "quantity": 2,
+          "size": "as designed",
+          "needBy": "2026-12-20",
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "email": "pat@example.com"
+        },
+        "uploads": [
+          "{{uploadId}}"
+        ]
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "RATE_LIMITED",
+          "message": "You've reached today's limit. Please try again tomorrow.",
+          "scope": "day"
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "submit/RATE_LIMITED-email",
+      "action": "submit",
+      "title": "This email address already has a ticket today",
+      "given": [
+        "session",
+        "upload-complete:model",
+        "email-ticket-today"
+      ],
+      "request": {
+        "v": 1,
+        "action": "submit",
+        "session": "{{session}}",
+        "hp": "",
+        "request": {
+          "kind": "new print",
+          "title": "Dishwasher rack clip",
+          "modelLink": "",
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "quantity": 2,
+          "size": "as designed",
+          "needBy": "2026-12-20",
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "email": "pat@example.com"
+        },
+        "uploads": [
+          "{{uploadId}}"
+        ]
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "RATE_LIMITED",
+          "message": "You've reached today's limit. Please try again tomorrow.",
+          "scope": "email"
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "submit/BUSY",
+      "action": "submit",
+      "title": "Script lock busy",
+      "given": [
+        "session",
+        "upload-complete:model",
+        "lock-busy"
+      ],
+      "request": {
+        "v": 1,
+        "action": "submit",
+        "session": "{{session}}",
+        "hp": "",
+        "request": {
+          "kind": "new print",
+          "title": "Dishwasher rack clip",
+          "modelLink": "",
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "quantity": 2,
+          "size": "as designed",
+          "needBy": "2026-12-20",
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "email": "pat@example.com"
+        },
+        "uploads": [
+          "{{uploadId}}"
+        ]
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "BUSY",
+          "message": "The desk is busy. Please try again in a moment."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "ticket.get/ok",
+      "action": "ticket.get",
+      "title": "Printing, with a requester and a desk message and files",
+      "given": [
+        "ticket:printing"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.get",
+        "ticket": "{{ticket}}",
+        "key": "{{key}}"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 1101,
+          "title": "Dishwasher rack clip",
+          "kind": "new print",
+          "status": "printing",
+          "statusChangedAt": "2026-12-04T16:20:00Z",
+          "createdAt": "2026-12-03T15:00:30Z",
+          "needBy": "2026-12-20",
+          "quantity": 2,
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "size": "as designed",
+          "modelLink": null,
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "emailMasked": "p***@example.com",
+          "readyNote": null,
+          "filamentCost": null,
+          "files": [
+            {
+              "role": "model",
+              "name": "clip.stl"
+            },
+            {
+              "role": "photo",
+              "name": "photo 1.jpg"
+            }
+          ],
+          "filesRemoved": false,
+          "canReply": true,
+          "messages": [
+            {
+              "id": "3f2b8c1e-6a4d-4e2f-9b7a-1c0d2e3f4a5b",
+              "author": "requester",
+              "body": "White is fine, thanks!",
+              "at": "2026-12-03T15:10:00Z"
+            },
+            {
+              "id": "d41d8cd98f00b204e9800998ecf8427e",
+              "author": "desk",
+              "body": "Printing it in PETG today.",
+              "at": "2026-12-04T16:25:00Z"
+            }
+          ]
+        }
+      },
+      "exact": [
+        "data.status",
+        "data.canReply",
+        "data.filesRemoved"
+      ],
+      "stub": {
+        "default": true,
+        "when": {
+          "ticket": 1101
+        }
+      }
+    },
+    {
+      "id": "ticket.get/ok-ready",
+      "action": "ticket.get",
+      "title": "Ready: banner note and filament cost row",
+      "given": [
+        "ticket:ready"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.get",
+        "ticket": "{{ticket}}",
+        "key": "{{key}}"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 1102,
+          "title": "Dishwasher rack clip",
+          "kind": "new print",
+          "status": "ready",
+          "statusChangedAt": "2026-12-04T16:20:00Z",
+          "createdAt": "2026-12-03T15:00:30Z",
+          "needBy": "2026-12-20",
+          "quantity": 2,
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "size": "as designed",
+          "modelLink": null,
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "emailMasked": "p***@example.com",
+          "readyNote": "On the porch shelf, any time after 5 pm.",
+          "filamentCost": "$1.40 (45 g PETG)",
+          "files": [
+            {
+              "role": "model",
+              "name": "clip.stl"
+            },
+            {
+              "role": "photo",
+              "name": "photo 1.jpg"
+            }
+          ],
+          "filesRemoved": false,
+          "canReply": true,
+          "messages": [
+            {
+              "id": "3f2b8c1e-6a4d-4e2f-9b7a-1c0d2e3f4a5b",
+              "author": "requester",
+              "body": "White is fine, thanks!",
+              "at": "2026-12-03T15:10:00Z"
+            },
+            {
+              "id": "d41d8cd98f00b204e9800998ecf8427e",
+              "author": "desk",
+              "body": "Printing it in PETG today.",
+              "at": "2026-12-04T16:25:00Z"
+            }
+          ]
+        }
+      },
+      "exact": [
+        "data.status",
+        "data.canReply",
+        "data.filesRemoved"
+      ],
+      "stub": {
+        "when": {
+          "ticket": 1102
+        }
+      }
+    },
+    {
+      "id": "ticket.get/ok-new",
+      "action": "ticket.get",
+      "title": "Just created: link only, no files, no messages",
+      "given": [
+        "ticket:new-link-only"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.get",
+        "ticket": "{{ticket}}",
+        "key": "{{key}}"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 1103,
+          "title": "Dishwasher rack clip",
+          "kind": "reprint",
+          "status": "new",
+          "statusChangedAt": "2026-12-03T15:00:30Z",
+          "createdAt": "2026-12-03T15:00:30Z",
+          "needBy": null,
+          "quantity": 2,
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "size": "as designed",
+          "modelLink": "https://www.printables.com/model/1",
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "emailMasked": "p***@example.com",
+          "readyNote": null,
+          "filamentCost": null,
+          "files": [],
+          "filesRemoved": false,
+          "canReply": true,
+          "messages": []
+        }
+      },
+      "exact": [
+        "data.status",
+        "data.canReply",
+        "data.filesRemoved",
+        "data.files",
+        "data.messages",
+        "data.needBy"
+      ],
+      "stub": {
+        "when": {
+          "ticket": 1103
+        }
+      }
+    },
+    {
+      "id": "ticket.get/ok-files-removed",
+      "action": "ticket.get",
+      "title": "Reopened after its files were purged: files removed, replies still allowed",
+      "given": [
+        "ticket:purged-reopened"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.get",
+        "ticket": "{{ticket}}",
+        "key": "{{key}}"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 1104,
+          "title": "Dishwasher rack clip",
+          "kind": "new print",
+          "status": "reviewing",
+          "statusChangedAt": "2026-12-04T16:20:00Z",
+          "createdAt": "2026-12-03T15:00:30Z",
+          "needBy": "2026-12-20",
+          "quantity": 2,
+          "colors": [
+            "white"
+          ],
+          "colorNote": "",
+          "size": "as designed",
+          "modelLink": null,
+          "notes": "The old clip snapped at the hinge.",
+          "name": "Pat",
+          "emailMasked": "p***@example.com",
+          "readyNote": null,
+          "filamentCost": null,
+          "files": [],
+          "filesRemoved": true,
+          "canReply": true,
+          "messages": [
+            {
+              "id": "3f2b8c1e-6a4d-4e2f-9b7a-1c0d2e3f4a5b",
+              "author": "requester",
+              "body": "White is fine, thanks!",
+              "at": "2026-12-03T15:10:00Z"
+            },
+            {
+              "id": "d41d8cd98f00b204e9800998ecf8427e",
+              "author": "desk",
+              "body": "Printing it in PETG today.",
+              "at": "2026-12-04T16:25:00Z"
+            }
+          ]
+        }
+      },
+      "exact": [
+        "data.status",
+        "data.canReply",
+        "data.filesRemoved",
+        "data.files"
+      ],
+      "stub": {
+        "when": {
+          "ticket": 1104
+        }
+      }
+    },
+    {
+      "id": "ticket.get/TICKET_NOT_FOUND",
+      "action": "ticket.get",
+      "title": "Bad format, unknown number, wrong or revoked key: all identical",
+      "given": [
+        "ticket:printing"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.get",
+        "ticket": "{{ticket}}",
+        "key": "stub:TICKET_NOT_FOUND"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "TICKET_NOT_FOUND",
+          "message": "We couldn't find that ticket. Check the link."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "ticket.get/TICKET_NOT_FOUND-closed-60-days",
+      "action": "ticket.get",
+      "title": "Right key, but done/cancelled for 60 days or more",
+      "given": [
+        "ticket:closed-60-days"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.get",
+        "ticket": "{{ticket}}",
+        "key": "{{key}}"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "TICKET_NOT_FOUND",
+          "message": "We couldn't find that ticket. Check the link."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "ticket.get/TICKET_NOT_FOUND-blank-nonce",
+      "action": "ticket.get",
+      "title": "sys_link_nonce cleared in the Sheet: the old key no longer opens it",
+      "given": [
+        "ticket:printing",
+        "nonce-blanked"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.get",
+        "ticket": "{{ticket}}",
+        "key": "{{key}}"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "TICKET_NOT_FOUND",
+          "message": "We couldn't find that ticket. Check the link."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "ticket.reply/ok",
+      "action": "ticket.reply",
+      "title": "Reply stored (a repeat clientMsgId returns the same message)",
+      "given": [
+        "ticket:printing"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.reply",
+        "ticket": "{{ticket}}",
+        "key": "{{key}}",
+        "body": "Could it be a bit thicker?",
+        "clientMsgId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "hp": ""
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "message": {
+            "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+            "author": "requester",
+            "body": "Could it be a bit thicker?",
+            "at": "2026-12-03T15:20:00Z"
+          }
+        }
+      },
+      "exact": [
+        "data.message.id",
+        "data.message.author",
+        "data.message.body"
+      ],
+      "stub": {
+        "default": true
+      }
+    },
+    {
+      "id": "ticket.reply/BOT_CHECK",
+      "action": "ticket.reply",
+      "title": "Honeypot filled",
+      "given": [
+        "ticket:printing"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.reply",
+        "ticket": "{{ticket}}",
+        "key": "{{key}}",
+        "body": "Hello",
+        "clientMsgId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "hp": "x"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "BOT_CHECK",
+          "message": "Please check your request and try again in a moment."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "ticket.reply/VALIDATION",
+      "action": "ticket.reply",
+      "title": "Empty or too long body, or bad clientMsgId",
+      "given": [
+        "ticket:printing"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.reply",
+        "ticket": "{{ticket}}",
+        "key": "{{key}}",
+        "body": "",
+        "clientMsgId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "hp": ""
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "VALIDATION",
+          "message": "Please check the marked fields.",
+          "fields": {
+            "body": "required"
+          }
+        }
+      },
+      "exact": [
+        "error.fields"
+      ],
+      "stub": {
+        "when": {
+          "body": ""
+        }
+      }
+    },
+    {
+      "id": "ticket.reply/TICKET_NOT_FOUND",
+      "action": "ticket.reply",
+      "title": "Same as ticket.get",
+      "given": [
+        "ticket:printing"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.reply",
+        "ticket": "{{ticket}}",
+        "key": "stub:TICKET_NOT_FOUND",
+        "body": "Hello",
+        "clientMsgId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "hp": ""
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "TICKET_NOT_FOUND",
+          "message": "We couldn't find that ticket. Check the link."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "ticket.reply/TICKET_NOT_FOUND-beats-bot-check",
+      "action": "ticket.reply",
+      "title": "The key is checked first: a wrong key with a filled honeypot is still TICKET_NOT_FOUND",
+      "given": [
+        "ticket:printing"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.reply",
+        "ticket": "{{ticket}}",
+        "key": "stub:TICKET_NOT_FOUND",
+        "body": "Hello",
+        "clientMsgId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "hp": "x"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "TICKET_NOT_FOUND",
+          "message": "We couldn't find that ticket. Check the link."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "ticket.reply/TICKET_CLOSED",
+      "action": "ticket.reply",
+      "title": "Not produced in v1 (§6 change 5); kept so clients still hide the reply box if it ever comes",
+      "replay": false,
+      "given": [],
+      "request": {
+        "v": 1,
+        "action": "ticket.reply",
+        "ticket": "{{ticket}}",
+        "key": "{{key}}",
+        "body": "Hello",
+        "clientMsgId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "hp": ""
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "TICKET_CLOSED",
+          "message": "This ticket is closed for replies."
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "ticket.reply/RATE_LIMITED-ticket",
+      "action": "ticket.reply",
+      "title": "Too many replies on this ticket today",
+      "given": [
+        "ticket:printing",
+        "ticket-replies-full"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.reply",
+        "ticket": "{{ticket}}",
+        "key": "{{key}}",
+        "body": "Hello",
+        "clientMsgId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "hp": ""
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "RATE_LIMITED",
+          "message": "You've reached today's limit. Please try again tomorrow.",
+          "scope": "ticket"
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "ticket.reply/RATE_LIMITED-day",
+      "action": "ticket.reply",
+      "title": "Desk-wide daily reply cap",
+      "given": [
+        "ticket:printing",
+        "day-replies-full"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.reply",
+        "ticket": "{{ticket}}",
+        "key": "{{key}}",
+        "body": "Hello",
+        "clientMsgId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "hp": ""
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "RATE_LIMITED",
+          "message": "You've reached today's limit. Please try again tomorrow.",
+          "scope": "day"
+        }
+      },
+      "exact": []
+    },
+    {
+      "id": "ticket.reply/BUSY",
+      "action": "ticket.reply",
+      "title": "Script lock busy",
+      "given": [
+        "ticket:printing",
+        "lock-busy"
+      ],
+      "request": {
+        "v": 1,
+        "action": "ticket.reply",
+        "ticket": "{{ticket}}",
+        "key": "{{key}}",
+        "body": "Hello",
+        "clientMsgId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "hp": ""
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "BUSY",
+          "message": "The desk is busy. Please try again in a moment."
+        }
+      },
+      "exact": []
+    }
+  ]
+}
