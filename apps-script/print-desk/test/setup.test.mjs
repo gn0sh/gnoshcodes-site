@@ -38,9 +38,9 @@ function fresh(opts = {}) {
   return h;
 }
 
-function state(h) {
+function state(h, { withoutLog = false } = {}) {
   return JSON.stringify({
-    sheets: h.ss.snapshot(),
+    sheets: h.ss.snapshot().filter((t) => !(withoutLog && t.name === 'log')),
     props: Object.fromEntries(h.props.store),
     triggers: h.script.state.triggers.map((t) => t.spec),
     drive: [...h.drive.files.values()].map((f) => ({ id: f.id, name: f.name, parents: f.parents, trashed: f.trashed })),
@@ -66,12 +66,101 @@ test('headers match §5.2 of the architecture doc byte for byte, in order', () =
 
 test('running setup twice changes nothing the second time', () => {
   const h = fresh();
-  const first = state(h);
+  const first = state(h, { withoutLog: true });
   const changed = h.fn('setup')();
   assert.equal(changed, 0);
-  assert.equal(state(h), first);
-  assert.equal(h.rows('log').length, 1, 'only the first run logs');
-  assert.equal(h.rows('log')[0].code, 'SETUP');
+  assert.equal(state(h, { withoutLog: true }), first);
+  const codes = h.rows('log').map((r) => r.code);
+  assert.deepEqual(codes, ['TZ_CHECK', 'SETUP', 'TZ_CHECK', 'TZ_CHECK'], 'only the first run logs SETUP; each run checks before and after');
+});
+
+test("setup sets the Sheet's time zone to the script's when they differ, once, and records it", () => {
+  const h = createHarness();
+  assert.equal(h.ss.getSpreadsheetTimeZone(), 'America/Los_Angeles', 'a new Sheet starts in its creator default');
+  h.fn('setup')();
+  assert.equal(h.ss.getSpreadsheetTimeZone(), 'America/Chicago');
+  assert.match(h.rows('log').find((r) => r.code === 'SETUP').detail, /Sheet time zone America\/Los_Angeles -> America\/Chicago/);
+  let sets = 0;
+  const set = h.ss.setSpreadsheetTimeZone.bind(h.ss);
+  h.ss.setSpreadsheetTimeZone = (tz) => {
+    sets += 1;
+    set(tz);
+  };
+  assert.equal(h.fn('setup')(), 0);
+  assert.equal(sets, 0, 'second run does not set it again');
+});
+
+test('setup leaves the Sheet time zone alone, with no change entry, when it already matches', () => {
+  const h = createHarness({ sheetTimeZone: 'America/Chicago' });
+  let sets = 0;
+  const set = h.ss.setSpreadsheetTimeZone.bind(h.ss);
+  h.ss.setSpreadsheetTimeZone = (tz) => {
+    sets += 1;
+    set(tz);
+  };
+  h.fn('setup')();
+  assert.equal(sets, 0);
+  assert.equal(h.ss.getSpreadsheetTimeZone(), 'America/Chicago');
+  assert.doesNotMatch(h.rows('log').find((r) => r.code === 'SETUP').detail, /time zone/);
+});
+
+test('setup checks a Date round trip through a spare log cell, clears it and logs TZ_CHECK (skew 0 in the mock)', () => {
+  const h = createHarness();
+  const log = () => h.sheet('log');
+  h.fn('setup')();
+  const check = h.rows('log').filter((r) => r.code === 'TZ_CHECK');
+  assert.equal(check.length, 1, 'no log tab yet on a first run: the before check is TZ_CHECK_FAIL (console only)');
+  assert.equal(check[0].detail, 'after sheet America/Chicago script America/Chicago skew_min 0', 'checked after the zone is aligned');
+  assert.equal(check[0].level, 'info');
+  const width = JSON.parse(h.run('JSON.stringify(SHEET_SCHEMA.log)')).length;
+  assert.equal(log().getLastColumn(), width, 'the scratch cell is cleared');
+  assert.equal(log().getRange(1, width + 1).getValue(), '');
+});
+
+/** Wraps the range setup uses as its scratch cell: row 1, just right of the log headers. */
+function patchLogCell(h, patch) {
+  const sheet = h.sheet('log') ?? h.ss.insertSheet('log');
+  const spare = JSON.parse(h.run('JSON.stringify(SHEET_SCHEMA.log)')).length + 1;
+  const getRange = sheet.getRange.bind(sheet);
+  sheet.getRange = (row, col, ...rest) => {
+    const r = getRange(row, col, ...rest);
+    return row === 1 && col === spare && !rest.length ? patch(r) : r;
+  };
+}
+
+test('TZ_CHECK reports a skewed read in minutes, as a warning', () => {
+  const h = createHarness();
+  patchLogCell(h, (r) => {
+    const getValues = r.getValues.bind(r);
+    r.getValues = () => getValues().map((row) => row.map((v) => new Date(v.getTime() - 8 * 60 * 60 * 1000)));
+    return r;
+  });
+  h.fn('setup')();
+  const check = h.rows('log').find((r) => r.code === 'TZ_CHECK');
+  assert.match(check.detail, / skew_min -480$/);
+  assert.equal(check.level, 'warn');
+});
+
+test('a failing time zone check never stops setup: TZ_CHECK_FAIL, cell cleared, the rest still set up', () => {
+  const h = createHarness();
+  let cleared = false;
+  patchLogCell(h, (r) => {
+    r.getValues = () => {
+      throw new Error('Service Spreadsheets failed');
+    };
+    const clear = r.clearContent.bind(r);
+    r.clearContent = () => {
+      cleared = true;
+      return clear();
+    };
+    return r;
+  });
+  assert.doesNotThrow(() => h.fn('setup')());
+  const fail = h.rows('log').find((r) => r.code === 'TZ_CHECK_FAIL');
+  assert.equal(fail.detail, 'after: Service Spreadsheets failed; cell may remain');
+  assert.ok(cleared, 'the scratch cell is cleared even when the read fails');
+  assert.ok(!h.rows('log').some((r) => r.code === 'TZ_CHECK'));
+  assert.ok(h.props.store.get('HMAC_SECRET'), 'setup carried on');
 });
 
 test('setup creates secrets and counters once and never touches the PIN', () => {
@@ -180,7 +269,15 @@ test('onOpen adds the Print desk menu (and never throws); sendNow runs tick', ()
   const h = fresh();
   h.fn('onOpen')({});
   assert.deepEqual(h.ui.menus, [
-    { name: 'Print desk', items: [{ caption: 'Send emails now', functionName: 'sendNow' }, { caption: 'Unlock the gate', functionName: 'unlockGate' }] },
+    {
+      name: 'Print desk',
+      items: [
+        { caption: 'Set up the desk', functionName: 'setupDesk' },
+        { caption: 'Set or change the PIN', functionName: 'changeDeskPin' },
+        { caption: 'Send emails now', functionName: 'sendNow' },
+        { caption: 'Unlock the gate', functionName: 'unlockGate' },
+      ],
+    },
   ]);
   h.run("SpreadsheetApp.getUi = function () { throw new Error('Specified permissions are not sufficient'); }");
   assert.doesNotThrow(() => h.fn('onOpen')({}));

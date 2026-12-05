@@ -1,7 +1,8 @@
 /**
  * Print Desk: constants (architecture §5, §6, §8). Loaded first; every other file may use these.
  * Conventions: helpers end with "_" so they stay out of the editor's Run menu; only the entry points
- * (doGet, doPost, onOpen, setup, unlockGate, rotateLinkSecret, sendNow, tick, daily) are public.
+ * (doGet, doPost, onOpen, setup, setupDesk, changeDeskPin, saveDeskPin, unlockGate, rotateLinkSecret, sendNow,
+ * tick, daily, onOwnerEdit) are public.
  * Apps Script V8 has no Buffer, URL, TextEncoder, fetch or setTimeout: use Utilities and UrlFetchApp.
  */
 
@@ -80,7 +81,10 @@ const URI_LIVE_MAX = 100;
 
 const FIRST_TICKET = 1101;
 
-/** Script Property names (§5.1). PRINT_DESK_PIN is set by Brian only; code never writes it. */
+/**
+ * Script Property names (§5.1). PRINT_DESK_PIN is set by Brian only: the only code that writes it is saveDeskPin
+ * (pin.gs, the Sheet's PIN dialog), which refuses anyone but OWNER_EMAIL.
+ */
 const PROP = {
   PIN: 'PRINT_DESK_PIN',
   HMAC_SECRET: 'HMAC_SECRET',
@@ -166,6 +170,18 @@ const TEXT_COLUMNS = {
   uploads: ['upload_id', 'session_id', 'role', 'file_name', 'mime', 'status', 'drive_file_id'],
   outbox: ['id', 'kind', 'ref', 'to', 'status', 'last_error'],
   log: ['level', 'action', 'code', 'detail'],
+};
+
+/**
+ * Time columns (§5.2 "Times are text"): written as ISO 8601 UTC text (cellTime_), never as Dates, into '@' cells,
+ * and read with cellDate_, which also still reads Date cells written before 2026-12-04. Brian never types in them.
+ */
+const TIME_COLUMNS = {
+  tickets: ['created_at', 'last_activity_at', 'sys_status_changed_at', 'sys_closed_at', 'sys_files_purged_at', 'sys_owner_notified_at'],
+  messages: ['created_at', 'sys_emailed_at'],
+  uploads: ['created_at'],
+  outbox: ['created_at', 'sent_at'],
+  log: ['at'],
 };
 
 /** The only fields the log writer accepts; anything else (pin, session, key, data, uri, email, body...) is dropped. */

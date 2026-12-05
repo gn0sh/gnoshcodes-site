@@ -7,7 +7,26 @@ land in the Sheet, files land in a private Drive folder, and emails go out from 
 Design: `docs/architecture/print-desk.md` (setup §12.2, PIN §12.3, Lead guide §12.4).
 
 ## Brian: set it up (once)
-This is the first real deploy, so the team asks you before you do it. It takes about 15 minutes on a computer.
+This is the first real deploy, so the team asks you before you do it. It takes about 10 minutes on a computer.
+
+Double-click **Set up Print Desk** on your desktop. It does the rest and tells you each click. When it says the
+Sheet is ready, finish in the Sheet:
+
+1. Open the **Print Desk inbox** Sheet. Wait a few seconds for the **Print desk** menu to appear at the top.
+2. Click **Print desk > Set up the desk**.
+3. Google asks for permission. Click **Continue** (or **Review permissions**) and pick your account. If it says
+   "Google hasn't verified this app", click **Advanced**, then **Go to ... (unsafe)**. Check the list matches the
+   seven things in Step 10 of the manual setup below, tick **Select all** if you see checkboxes, then click **Allow**.
+4. If nothing else happens after **Allow**, click **Print desk > Set up the desk** again.
+5. A window called **Print desk PIN** opens. Type your PIN in both boxes (see "The PIN" below) and click **Save PIN**.
+6. Wait for "PIN saved. The desk is open.", then click **Close**. If the window says the desk was already set up and
+   a PIN works, you can just click **Close**.
+
+If **Set up the desk** shows `Drive create folder failed: HTTP 403`, see the note at the top of the manual setup.
+
+<details>
+<summary><strong>Manual setup (for developers / fallback)</strong></summary>
+
 There are 15 steps. Do one at a time, in order.
 
 **Before you start, know the one thing that can go wrong.** In Step 9 you run `setup`. It makes two Drive
@@ -28,7 +47,7 @@ yet. To fix it: in the Apps Script editor's left bar, click **Services +**, pick
 9. **Step 9 of 15.** In the bar above the code, pick **setup** from the function list and click **Run**.
 10. **Step 10 of 15.** Google asks for permission. Click **Review permissions** and pick your account. If it says "Google hasn't
     verified this app", click **Advanced**, then **Go to Untitled project (unsafe)** (the name may differ: it is your
-    script's project name). Check that it asks for **exactly these six things and nothing else** (Google's wording
+    script's project name). Check that it asks for **exactly these seven things and nothing else** (Google's wording
     may differ a little):
     - "View and manage spreadsheets that this application has been installed in" (this Sheet only, not "all your
       Google Sheets spreadsheets");
@@ -37,32 +56,37 @@ yet. To fix it: in the Apps Script editor's left bar, click **Services +**, pick
     - "Send email as you";
     - "Connect to an external service";
     - "Allow this application to run when you are not present";
-    - "See your primary Google Account email address".
+    - "See your primary Google Account email address";
+    - "Display and run third-party web content in prompts and sidebars inside Google applications" (this is only
+      the **Print desk** menu and its PIN window in this Sheet).
 
     If it lists anything else, click **Cancel** and tell the team. If you see checkboxes next to the items, tick
     **Select all** (setup stops with an error if any one is left unticked). Then click **Allow** (or **Continue**).
 11. **Step 11 of 15.** Wait for the log at the bottom to say `Execution completed`. (If it says `HTTP 403`, see the note above.)
-12. **Step 12 of 15.** Set the PIN: click the gear (**Project Settings**) and scroll to **Script properties**. Click **Edit script
-    properties** (setup has already added some), then **Add script property**, type `PRINT_DESK_PIN` as the
-    property and your PIN as the value (see "The PIN" below), and click **Save script properties**.
+12. **Step 12 of 15.** Set the PIN: go back to the Sheet's tab and reload it. Click **Print desk > Set or change the PIN**,
+    type your PIN in both boxes (see "The PIN" below) and click **Save PIN**. Wait for "PIN saved. The desk is
+    open.", then click **Close**.
 13. **Step 13 of 15.** Click **Deploy > New deployment**. Click the gear next to "Select type" and pick **Web app**.
 14. **Step 14 of 15.** Set **Execute as: Me** and **Who has access: Anyone**, then click **Deploy**.
 15. **Step 15 of 15.** Copy the **Web app URL** (it ends in `/exec`) and paste it into the team thread. It isn't a secret. The team puts
     it into the desk page.
 
-When the team sends a new version: paste the new `dist/Code.gs` over the old one (steps 4-5), paste the new
-[`appsscript.json`](appsscript.json) over the old one (step 7), save (step 8), run **setup** again (it changes
-nothing that is already set up), then **Deploy > Manage deployments**, click the pencil, set **Version: New
-version**, click **Deploy**. The URL stays the same.
+When the team sends a new version this way: paste the new `dist/Code.gs` over the old one (steps 4-5), paste the new
+[`appsscript.json`](appsscript.json) over the old one (step 7), save (step 8), then **Deploy > Manage deployments**,
+click the pencil, set **Version: New version**, click **Deploy** (the URL stays the same). Only then, in the Sheet,
+click **Print desk > Set up the desk** (it changes nothing that is already set up). Deploy first, so the web app
+already runs the new code when setup updates the Sheet. The one-click setup script does it in this order too.
+
+</details>
 
 ## The PIN
 - **Use 8 or more characters, or a short phrase of 2-3 words** (for example three words you'll remember). The desk
   refuses to open with a PIN shorter than 6 characters or an easy one such as `123456`, `111111`, `121212`,
   `abcdef` or `password`: it shows "The desk is closed right now." That's on purpose. An easy PIN can be guessed,
   and the PIN is the only lock on the request form.
-- **Change it:** Project Settings > Script properties > **Edit script properties** > change the value next to
-  `PRINT_DESK_PIN` > **Save script properties**. It works at once; no new deployment. Everyone who was signed in
-  has to enter the new PIN.
+- **Change it:** in the Sheet, **Print desk > Set or change the PIN**, type the new PIN in both boxes, click **Save
+  PIN**. It works at once; no new deployment. Everyone who was signed in has to enter the new PIN, and a lockout
+  ends. Only you (the Sheet's owner) can save a PIN there.
 - **Give it out** in person or by text, not in a group chat.
 - **Never paste the PIN** into a thread, the Sheet, a doc, an email to the team or a PR. The team never needs it.
 - **Locked out?** After 5 wrong PINs in 15 minutes the desk locks for an hour and emails you (at most once a day).
@@ -79,7 +103,8 @@ version**, click **Deploy**. The URL stays the same.
 
 ## Running the desk day to day (you, in the Sheet)
 The `tickets` tab has one row per request. Columns starting with `sys_` belong to the script: don't edit them, and
-never rename or delete a column header.
+never rename or delete a column header. Times in the Sheet (`created_at`, `sent_at`, `at`, ...) are UTC text, 6 hours
+ahead of Central time (5 in summer): `2026-12-04T18:00:00.000Z` is noon in Clarksville.
 1. **Change a status:** pick it from the `status` dropdown. The requester gets one email when it becomes
    **printing** and one when it becomes **ready** (never twice). Other statuses send nothing.
 2. **Pickup note and cost:** type them in `ready_note` (up to 500 characters) and `filament_cost` (up to 80, e.g.
@@ -148,7 +173,9 @@ Node 20 or newer; no install step (no runtime or dev dependencies).
   `POST /__dev/tick`, `POST /__dev/daily`, `POST /__dev/clock?minutes=N`.
 - `src/*.gs` are concatenated in file-name order. Helpers end with `_` so they stay out of the Apps Script editor's
   Run menu. The code reaches Drive only through REST (`drive.gs`); the manifest enables the Drive advanced service
-  only so Google switches the Drive API on (a test checks the six scopes and that no `Drive.`/`DriveApp` call exists).
+  only so Google switches the Drive API on (a test checks the seven scopes and that no `Drive.`/`DriveApp` call exists).
+- The PIN is written only by `saveDeskPin` (`src/pin.gs`), called by the Sheet's PIN dialog through
+  `google.script.run`, for `OWNER_EMAIL` only. It is not a web app action. `setup` never touches the PIN.
 - `test/harness/` loads `src/` into a Node `vm` context with in-memory mocks of every Google service used
   (Sheets, Properties, Cache, Lock, Utilities with signed bytes, Mail, UrlFetch backed by a fake Drive, a
   controllable clock). The context has no Node globals, like Apps Script. `h.uiEdit` is Brian typing in the Sheets

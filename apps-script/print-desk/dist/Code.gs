@@ -5,7 +5,8 @@
 /**
  * Print Desk: constants (architecture §5, §6, §8). Loaded first; every other file may use these.
  * Conventions: helpers end with "_" so they stay out of the editor's Run menu; only the entry points
- * (doGet, doPost, onOpen, setup, unlockGate, rotateLinkSecret, sendNow, tick, daily) are public.
+ * (doGet, doPost, onOpen, setup, setupDesk, changeDeskPin, saveDeskPin, unlockGate, rotateLinkSecret, sendNow,
+ * tick, daily, onOwnerEdit) are public.
  * Apps Script V8 has no Buffer, URL, TextEncoder, fetch or setTimeout: use Utilities and UrlFetchApp.
  */
 
@@ -84,7 +85,10 @@ const URI_LIVE_MAX = 100;
 
 const FIRST_TICKET = 1101;
 
-/** Script Property names (§5.1). PRINT_DESK_PIN is set by Brian only; code never writes it. */
+/**
+ * Script Property names (§5.1). PRINT_DESK_PIN is set by Brian only: the only code that writes it is saveDeskPin
+ * (pin.gs, the Sheet's PIN dialog), which refuses anyone but OWNER_EMAIL.
+ */
 const PROP = {
   PIN: 'PRINT_DESK_PIN',
   HMAC_SECRET: 'HMAC_SECRET',
@@ -170,6 +174,18 @@ const TEXT_COLUMNS = {
   uploads: ['upload_id', 'session_id', 'role', 'file_name', 'mime', 'status', 'drive_file_id'],
   outbox: ['id', 'kind', 'ref', 'to', 'status', 'last_error'],
   log: ['level', 'action', 'code', 'detail'],
+};
+
+/**
+ * Time columns (§5.2 "Times are text"): written as ISO 8601 UTC text (cellTime_), never as Dates, into '@' cells,
+ * and read with cellDate_, which also still reads Date cells written before 2026-12-04. Brian never types in them.
+ */
+const TIME_COLUMNS = {
+  tickets: ['created_at', 'last_activity_at', 'sys_status_changed_at', 'sys_closed_at', 'sys_files_purged_at', 'sys_owner_notified_at'],
+  messages: ['created_at', 'sys_emailed_at'],
+  uploads: ['created_at'],
+  outbox: ['created_at', 'sent_at'],
+  log: ['at'],
 };
 
 /** The only fields the log writer accepts; anything else (pin, session, key, data, uri, email, body...) is dropped. */
@@ -359,7 +375,7 @@ function dailyPurgeClosed_(deadline) {
       logEvent_({ level: 'error', action: 'daily', ticket: n, code: 'PURGE_FAILED', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
       return;
     }
-    if (t.setByKey('ticket', n, rec._row, { sys_files_purged_at: new Date() })) {
+    if (t.setByKey('ticket', n, rec._row, { sys_files_purged_at: cellTime_() })) {
       logEvent_({ level: 'info', action: 'daily', ticket: n, code: 'PURGED' });
     }
   });
@@ -879,13 +895,14 @@ function digestBody_(d) {
 function markDigestSent_(d) {
   const now = new Date();
   setProp_(PROP.LAST_DIGEST_AT, now.getTime());
+  const at = cellTime_(now);
   const tickets = requireTable_('tickets');
   d.newTickets.forEach(function (t) {
-    tickets.setByKey('ticket', t.n, t.row, { sys_owner_notified_at: now });
+    tickets.setByKey('ticket', t.n, t.row, { sys_owner_notified_at: at });
   });
   const messages = requireTable_('messages');
   d.replies.forEach(function (r) {
-    messages.setByKey(['ticket', 'sys_msg_id'], [r.ticket, r.id], r.row, { sys_emailed_at: now });
+    messages.setByKey(['ticket', 'sys_msg_id'], [r.ticket, r.id], r.row, { sys_emailed_at: at });
   });
   try {
     setProp_(PROP.DIGEST_SEEN, JSON.stringify(d.seen));
@@ -1615,7 +1632,7 @@ function queueMail_(kind, ticket, ref) {
   const id = randomHex_(16);
   t.append({
     id: id,
-    created_at: new Date(),
+    created_at: cellTime_(),
     kind: kind,
     ticket: ticket === undefined || ticket === null ? '' : ticket,
     ref: ref || '',
@@ -1732,7 +1749,7 @@ function sendOutboxRow_(t, row) {
     if (failed) logEvent_({ level: 'error', action: 'mail', ticket: rec.ticket, code: 'MAIL_FAILED', detail: kind });
     return false;
   }
-  t.setByKey('id', id, row, { status: 'sent', sent_at: new Date(), to: to });
+  t.setByKey('id', id, row, { status: 'sent', sent_at: cellTime_(), to: to });
   if (typeof msg.after === 'function') {
     try {
       msg.after();
@@ -1764,7 +1781,7 @@ function claimOutboxRow_(t, id, rowHint) {
     if (!now) return 'skip';
     if (String(now.status) === 'sent') return 'sent';
     if (!outboxClaimable_(now)) return 'skip';
-    return t.setByKey('id', id, now._row, { status: 'sending', sent_at: new Date() }) ? 'claimed' : 'skip';
+    return t.setByKey('id', id, now._row, { status: 'sending', sent_at: cellTime_() }) ? 'claimed' : 'skip';
   } finally {
     lock.releaseLock();
   }
@@ -1869,7 +1886,7 @@ function findMessage_(n, msgId) {
 
 /** After a desk reply email: sys_emailed_at on the message, last_activity_at on the ticket (both re-found by key). */
 function markDeskReplyEmailed_(msg) {
-  const now = new Date();
+  const now = cellTime_();
   requireTable_('messages').setByKey(['ticket', 'sys_msg_id'], [msg.ticket, String(msg.sys_msg_id)], msg._row, { sys_emailed_at: now });
   requireTable_('tickets').setByKey('ticket', Number(msg.ticket), 0, { last_activity_at: now });
 }
@@ -1880,7 +1897,7 @@ function markDeskReplyEmailed_(msg) {
  */
 function renderOwnerMail_(kind, rec) {
   const tz = Session.getScriptTimeZone();
-  const at = isDate_(rec.created_at) ? rec.created_at : new Date();
+  const at = cellDate_(rec.created_at) || new Date();
   const when = Utilities.formatDate(at, tz, 'yyyy-MM-dd HH:mm');
   if (kind === 'owner_digest') return renderDigest_();
   if (kind === 'sharing') {
@@ -1920,32 +1937,218 @@ function renderOwnerMail_(kind, rec) {
       'To unlock now: in the Print Desk inbox Sheet, choose Print desk > Unlock the gate',
       '(or run unlockGate in the Apps Script editor).',
       '',
-      'If you think someone is guessing the PIN, change it: Apps Script editor > Project Settings >',
-      'Script properties > PRINT_DESK_PIN. Use 8+ characters or a short phrase. Changing it signs everyone out.',
+      'If you think someone is guessing the PIN, change it: in the Print Desk inbox Sheet, choose',
+      'Print desk > Set or change the PIN. Use 8+ characters or a short phrase. Changing it signs everyone out.',
       '',
       'More locks in the next 24 hours are not emailed; the digest counts them.',
     ].join('\n'),
   };
 }
 
+// ---- src/pin.gs ----
+/**
+ * Owner PIN from the Sheet menu (§12.3): setupDesk() runs setup() and then opens the PIN dialog; changeDeskPin()
+ * opens the dialog; the dialog calls saveDeskPin(pin, again) through google.script.run.
+ * saveDeskPin is the only code that writes PRINT_DESK_PIN, and only for OWNER_EMAIL. It is public because
+ * google.script.run can only call public functions; it is not a doPost action (ACTIONS) and never must be. In the
+ * anonymous web app the active user is empty, so it refuses there. The PIN is never logged, returned or printed.
+ */
+
+const PIN_INPUT_MAX = 64;
+
+const PIN_MESSAGES = {
+  NOT_OWNER: 'Only the owner of this desk can set the PIN. Open the Sheet signed in as the owner.',
+  NO_SETUP: 'Run Print desk > Set up the desk first.',
+  MISSING: 'Please type the PIN in both boxes.',
+  TOO_LONG: 'That PIN is too long. Use 64 characters or fewer.',
+  MISMATCH: "The two PINs don't match. Please type them again.",
+  TOO_SHORT: 'That PIN is too short. Use 8 or more characters, or a phrase of 2-3 words (at least 6 characters).',
+  WEAK: 'That PIN is too easy to guess. Use 8 or more characters, or a phrase of 2-3 words.',
+  BUSY: 'The desk is busy. Please try again in a moment.',
+  SAVED: 'PIN saved. The desk is open.',
+  SAVED_CLOSED:
+    'PIN saved. The desk stays closed because DESK_OPEN in Script properties is not true; set it to true or delete it to open the desk.',
+};
+
+/** "Print desk > Set up the desk": setup() (unchanged, never touches the PIN), then the PIN dialog. */
+function setupDesk() {
+  const changes = setup();
+  showPinDialog_(changes ? 'The Sheet is set up.' : 'The Sheet was already set up.');
+}
+
+/** "Print desk > Set or change the PIN". */
+function changeDeskPin() {
+  showPinDialog_('');
+}
+
+/** Called by the dialog. Returns {ok, message}; the message is plain words and never contains the PIN. */
+function saveDeskPin(pin, again) {
+  const owner = deskOwnerCheck_();
+  if (owner) return { ok: false, message: owner };
+  if (typeof pin !== 'string' || typeof again !== 'string') return { ok: false, message: PIN_MESSAGES.MISSING };
+  if (pin.length > PIN_INPUT_MAX || again.length > PIN_INPUT_MAX) return { ok: false, message: PIN_MESSAGES.TOO_LONG };
+  const a = normalizePin_(pin);
+  const b = normalizePin_(again);
+  if (!a || !b) return { ok: false, message: PIN_MESSAGES.MISSING };
+  if (a !== b) return { ok: false, message: PIN_MESSAGES.MISMATCH };
+  if (a.length < 6) return { ok: false, message: PIN_MESSAGES.TOO_SHORT };
+  if (isWeakPin_(a)) return { ok: false, message: PIN_MESSAGES.WEAK };
+  try {
+    withScriptLock_(function () {
+      const p = scriptProps_();
+      p.setProperty(PROP.PIN, a);
+      p.deleteProperty(PROP.GATE_FAILS);
+      p.deleteProperty(PROP.GATE_LOCKED_UNTIL);
+    });
+  } catch (err) {
+    if (isDeskError_(err) && err.deskCode === 'BUSY') return { ok: false, message: PIN_MESSAGES.BUSY };
+    throw err;
+  }
+  logEvent_({ level: 'info', action: 'gate', code: 'PIN_SET' });
+  return { ok: true, message: deskOpenSetting_() ? PIN_MESSAGES.SAVED : PIN_MESSAGES.SAVED_CLOSED };
+}
+
+/** Null when the active user is OWNER_EMAIL (case-insensitive, both non-empty); else the refusal message. */
+function deskOwnerCheck_() {
+  const owner = String(getProp_(PROP.OWNER_EMAIL) || '').trim().toLowerCase();
+  if (!owner) return PIN_MESSAGES.NO_SETUP;
+  let active = '';
+  try {
+    active = String(Session.getActiveUser().getEmail() || '').trim().toLowerCase();
+  } catch (err) {
+    active = '';
+  }
+  return active && active === owner ? null : PIN_MESSAGES.NOT_OWNER;
+}
+
+/** DESK_OPEN as deskPin_ reads it: unset, blank or `true` is open. */
+function deskOpenSetting_() {
+  const open = getProp_(PROP.DESK_OPEN);
+  return open === null || ['', 'true'].indexOf(String(open).trim().toLowerCase()) >= 0;
+}
+
+/** 'unset', 'usable' or 'unusable' (too short or weak); ignores DESK_OPEN. Reads the PIN, never returns it. */
+function pinState_() {
+  const raw = getProp_(PROP.PIN);
+  if (raw === null || normalizePin_(raw) === '') return 'unset';
+  const pin = normalizePin_(raw);
+  return pin.length < 6 || isWeakPin_(pin) ? 'unusable' : 'usable';
+}
+
+function escapeHtml_(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function showPinDialog_(lead) {
+  const ui = SpreadsheetApp.getUi();
+  const owner = deskOwnerCheck_();
+  if (owner) {
+    ui.alert('Print desk', (lead ? lead + '\n\n' : '') + owner, ui.ButtonSet.OK);
+    return;
+  }
+  const html = HtmlService.createHtmlOutput(pinDialogHtml_(lead, pinState_()))
+    .setWidth(440)
+    .setHeight(460);
+  ui.showModalDialog(html, 'Print desk PIN');
+}
+
+/** The dialog page: no external resources, inline CSS and JS, every server text escaped. */
+function pinDialogHtml_(lead, state) {
+  const status = {
+    unset: 'No PIN is set yet, so the desk is closed. Choose the PIN people type to open the desk.',
+    usable: 'A PIN is already set and works. To change it, type a new one below. To keep it, click Close.',
+    unusable: 'The PIN set now is too short or too easy, so the desk stays closed. Choose a new one.',
+  }[state];
+  const parts = [
+    '<!DOCTYPE html><html><head><meta charset="utf-8"><base target="_top">',
+    '<style>',
+    'body{font:14px/1.45 Arial,sans-serif;margin:0;padding:4px 2px;color:#202124}',
+    'p{margin:0 0 10px}ul{margin:0 0 12px;padding-left:20px}',
+    'label{display:block;font-weight:bold;margin:10px 0 4px}',
+    'input{box-sizing:border-box;width:100%;padding:8px;font-size:15px;border:1px solid #80868b;border-radius:4px}',
+    'input:focus{outline:2px solid #1a73e8;outline-offset:1px}',
+    '.row{margin-top:14px}button{font-size:14px;padding:8px 16px;margin-right:8px;border-radius:4px;cursor:pointer}',
+    '#save{background:#1a73e8;color:#fff;border:1px solid #1a73e8}#save[disabled]{opacity:.6;cursor:default}',
+    '#close{background:#fff;color:#1a73e8;border:1px solid #dadce0}',
+    '#msg{min-height:1.4em;margin-top:12px;font-weight:bold}#msg.ok{color:#137333}#msg.bad{color:#c5221f}',
+    '</style></head><body>',
+  ];
+  if (lead) parts.push('<p>' + escapeHtml_(lead) + '</p>');
+  parts.push('<p id="state">' + escapeHtml_(status) + '</p>');
+  parts.push(
+    '<ul>',
+    '<li>Use 8 or more characters, or a short phrase of 2-3 words.</li>',
+    '<li>Under 6 characters, or an easy one such as 123456 or password, is refused.</li>',
+    '<li>Give it out in person or by text. Never paste it into a chat, the Sheet or an email.</li>',
+    '</ul>',
+    '<form id="f" autocomplete="off" novalidate>',
+    '<label for="pin">PIN</label>',
+    '<input id="pin" name="pin" type="password" maxlength="' + PIN_INPUT_MAX + '" autocomplete="new-password" required>',
+    '<label for="again">PIN again</label>',
+    '<input id="again" name="again" type="password" maxlength="' + PIN_INPUT_MAX + '" autocomplete="new-password" required>',
+    '<div class="row"><button id="save" type="submit">Save PIN</button>',
+    '<button id="close" type="button">Close</button></div>',
+    '</form>',
+    '<p id="msg" role="status" aria-live="polite"></p>',
+    '<script>',
+    '(function () {',
+    '  var f = document.getElementById("f"), pin = document.getElementById("pin"), again = document.getElementById("again");',
+    '  var save = document.getElementById("save"), msg = document.getElementById("msg");',
+    '  function show(text, ok) {',
+    '    pin.value = ""; again.value = ""; save.disabled = false;',
+    '    msg.textContent = String(text || ""); msg.className = ok ? "ok" : "bad";',
+    '    if (!ok) pin.focus();',
+    '  }',
+    '  f.addEventListener("submit", function (ev) {',
+    '    ev.preventDefault();',
+    '    if (save.disabled) return;',
+    '    save.disabled = true; msg.textContent = "Saving..."; msg.className = "";',
+    '    google.script.run',
+    '      .withSuccessHandler(function (r) { show(r && r.message, !!(r && r.ok)); })',
+    '      .withFailureHandler(function () { show("Something went wrong. The PIN was not saved. Please try again.", false); })',
+    '      .saveDeskPin(pin.value, again.value);',
+    '  });',
+    '  document.getElementById("close").addEventListener("click", function () { google.script.host.close(); });',
+    '  pin.focus();',
+    '})();',
+    '</script></body></html>',
+  );
+  return parts.join('\n');
+}
+
 // ---- src/setup.gs ----
 /**
  * Owner entry points: setup() (idempotent), unlockGate(), rotateLinkSecret(), sendNow(), onOpen() menu.
- * Brian runs setup from the Apps Script editor once after pasting the code, and again after any update; a
- * second run changes nothing. setup() never reads or writes PRINT_DESK_PIN.
+ * Brian runs setup from the Sheet (Print desk > Set up the desk, which is setupDesk in pin.gs) once after the code
+ * is pushed, and again after any update; a second run changes nothing. setup() never reads or writes
+ * PRINT_DESK_PIN: the only code that writes it is saveDeskPin (pin.gs), for the owner only.
  */
 
 function setup() {
-  // Granular consent lets the owner untick scopes; stop here, before any change, unless all six were granted.
+  // Granular consent lets the owner untick scopes; stop here, before any change, unless all seven were granted.
   ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) {
     throw new Error('Run setup from the Apps Script project of the "Print Desk inbox" Sheet (Extensions > Apps Script).');
   }
   const changes = [];
+  // Evidence, before and after the zone change. The tabs (and their one-time move of Date cells to text) go first,
+  // so legacy cells are read under the zone the "before" check just measured, and corrected by that skew.
+  const skewMs = checkTimeZoneRoundTrip_(ss, 'before');
   Object.keys(SHEET_SCHEMA).forEach(function (name) {
-    ensureTab_(ss, name, changes);
+    ensureTab_(ss, name, changes, skewMs);
   });
+  try {
+    ensureTimeZone_(ss, changes);
+  } catch (err) {
+    logEvent_({ level: 'warn', action: 'setup', code: 'TZ_SET_FAIL', detail: String((err && err.message) || err).slice(0, 200) });
+  }
+  checkTimeZoneRoundTrip_(ss, 'after');
   ensureSecrets_(changes);
   ensureFolders_(changes);
   ensureTriggers_(ss, changes);
@@ -1954,8 +2157,61 @@ function setup() {
   return changes.length;
 }
 
+/**
+ * The Sheet's own time zone should be the script's (America/Chicago): a new Sheet gets its creator's default
+ * (America/Los_Angeles for the setup script's Sheet). The mismatch is the suspected cause of the 8-hour skew seen live
+ * on 2026-12-04; times no longer depend on it (they are text, §5.2), but the Sheet's display and NOW() still do.
+ */
+function ensureTimeZone_(ss, changes) {
+  const tz = Session.getScriptTimeZone();
+  const was = ss.getSpreadsheetTimeZone();
+  if (was === tz) return;
+  ss.setSpreadsheetTimeZone(tz);
+  changes.push('Sheet time zone ' + was + ' -> ' + tz);
+}
+
+/**
+ * Evidence on how Sheets converts Dates (2026-12-04): writes the time as a Date to the spare cell right of the log
+ * headers, reads it back, clears the cell and logs TZ_CHECK "<phase> sheet <tz> script <tz> skew_min <n>" (n = read -
+ * written, in minutes; 0 when a Date survives the Sheet). Not a change, so setup still counts 0 on a re-run.
+ * Returns the skew in ms (whole minutes), or null when it couldn't be measured. Never throws: a problem is TZ_CHECK_FAIL.
+ */
+function checkTimeZoneRoundTrip_(ss, phase) {
+  const fail = function (detail) {
+    logEvent_({ level: 'warn', action: 'setup', code: 'TZ_CHECK_FAIL', detail: phase + ': ' + detail });
+    return null;
+  };
+  try {
+    const sheet = ss.getSheetByName('log');
+    if (!sheet) return fail('no log tab yet');
+    const col = sheet.getLastColumn() + 1;
+    if (col > sheet.getMaxColumns()) return fail('no spare cell on the log tab');
+    const cell = sheet.getRange(1, col);
+    const written = new Date();
+    let read;
+    try {
+      cell.setValue(written);
+      SpreadsheetApp.flush();
+      read = cell.getValues()[0][0];
+    } finally {
+      cell.clear();
+    }
+    if (!isDate_(read)) return fail('read back ' + (read === '' ? 'a blank' : 'a ' + typeof read) + ', not a date');
+    const skew = Math.round((read.getTime() - written.getTime()) / 60000);
+    logEvent_({
+      level: skew === 0 ? 'info' : 'warn',
+      action: 'setup',
+      code: 'TZ_CHECK',
+      detail: phase + ' sheet ' + ss.getSpreadsheetTimeZone() + ' script ' + Session.getScriptTimeZone() + ' skew_min ' + skew,
+    });
+    return skew * 60000;
+  } catch (err) {
+    return fail(String((err && err.message) || err).slice(0, 160) + '; cell may remain');
+  }
+}
+
 /** Creates the tab if missing, writes or completes its headers, and (re)applies formats and validation. */
-function ensureTab_(ss, name, changes) {
+function ensureTab_(ss, name, changes, skewMs) {
   let sheet = ss.getSheetByName(name);
   if (!sheet) {
     sheet = ss.insertSheet(name);
@@ -1976,7 +2232,104 @@ function ensureTab_(ss, name, changes) {
       changes.push(name + ' added headers ' + missing.join(', '));
     }
   }
+  migrateTimeCells_(sheet, name, changes, skewMs === undefined ? null : skewMs);
   formatTab_(sheet, name);
+}
+
+/**
+ * One-time move to text times (§5.2): Date cells in a time column (written before 2026-12-04) become ISO text in '@'
+ * cells, corrected by the "before" TZ_CHECK skew (true instant = read - skew; null = not measured, kept as read).
+ * A tab with no Dates costs one read per time column. Otherwise it takes the tick claim (TICK_RUNNING_AT, so no tick
+ * runs meanwhile) and, per column, the script lock; either busy: MIGRATE_SKIPPED, and the next setup run finishes it
+ * (cellDate_ reads the Date cells meanwhile). Only cells that were Dates are written, and only while they still hold
+ * the same Date, so an edit or a row move between the read and the write is never undone.
+ */
+function migrateTimeCells_(sheet, name, changes, skewMs) {
+  const cols = headerMap_(sheet);
+  const pending = (TIME_COLUMNS[name] || []).filter(function (h) {
+    if (!cols[h] || sheet.getLastRow() < 2) return false;
+    return sheet
+      .getRange(2, cols[h], sheet.getLastRow() - 1, 1)
+      .getValues()
+      .some(function (row) {
+        return isDate_(row[0]);
+      });
+  });
+  if (!pending.length) return;
+  const skipped = function (what, why) {
+    logEvent_({ level: 'warn', action: 'setup', code: 'MIGRATE_SKIPPED', detail: what + ' ' + why + '; the next setup run moves it' });
+  };
+  const claim = claimJob_(PROP.TICK_RUNNING_AT);
+  if (!claim) return skipped(name + '.' + pending.join(','), 'tick running');
+  try {
+    pending.forEach(function (h) {
+      try {
+        withScriptLock_(function () {
+          migrateTimeColumn_(sheet, name, h, cols[h], changes, skewMs);
+        });
+      } catch (err) {
+        if (!isDeskError_(err) || err.deskCode !== 'BUSY') throw err;
+        skipped(name + '.' + h, 'busy');
+      }
+    });
+  } finally {
+    releaseJob_(PROP.TICK_RUNNING_AT, claim);
+  }
+}
+
+/** One column, under the lock: each run of Date cells is re-read just before it is written, cell by cell if any moved. */
+function migrateTimeColumn_(sheet, name, h, col, changes, skewMs) {
+  const last = sheet.getLastRow();
+  if (last < 2) return;
+  const before = sheet.getRange(2, col, last - 1, 1).getValues();
+  const toText = function (d) {
+    return cellTime_(skewMs === null ? d : new Date(d.getTime() - skewMs));
+  };
+  const same = function (v, i) {
+    return isDate_(v) && v.getTime() === before[i][0].getTime();
+  };
+  let moved = 0;
+  let left = 0;
+  let i = 0;
+  while (i < before.length) {
+    if (!isDate_(before[i][0])) {
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < before.length && isDate_(before[j + 1][0])) j += 1;
+    const run = sheet.getRange(i + 2, col, j - i + 1, 1);
+    const now = run.getValues();
+    const start = i;
+    if (now.every(function (r, k) {
+      return same(r[0], start + k);
+    })) {
+      run.setNumberFormat('@');
+      run.setValues(now.map(function (r) {
+        return [toText(r[0])];
+      }));
+      moved += now.length;
+    } else {
+      for (let k = start; k <= j; k += 1) {
+        const cell = sheet.getRange(k + 2, col);
+        const v = cell.getValue();
+        if (!same(v, k)) {
+          left += 1;
+          continue;
+        }
+        cell.setNumberFormat('@');
+        cell.setValue(toText(v));
+        moved += 1;
+      }
+    }
+    i = j + 1;
+  }
+  if (!moved) return;
+  changes.push(
+    name + '.' + h + ' ' + moved + ' dates to text (' +
+      (skewMs === null ? 'skew not measured, kept as read' : 'corrected by skew_min ' + skewMs / 60000) + ')' +
+      (left ? ', ' + left + ' changed meanwhile, left for the next run' : ''),
+  );
 }
 
 /** Formats are set every run; setting the same format or rule again is a no-op, so this stays idempotent. */
@@ -1988,6 +2341,13 @@ function formatTab_(sheet, name) {
   if (sheet.getFrozenRows() !== 1) sheet.setFrozenRows(1);
   (TEXT_COLUMNS[name] || []).forEach(function (h) {
     if (cols[h]) sheet.getRange(2, cols[h], dataRows, 1).setNumberFormat('@');
+  });
+  // Time columns: only the rows below the data, so a legacy Date cell the migration left is never re-formatted
+  // under its value; rows in use got '@' when their time was written (ensureTextCell_, prepareAppend_, migration).
+  const firstFree = Math.max(sheet.getLastRow() + 1, 2);
+  const freeRows = sheet.getMaxRows() - firstFree + 1;
+  (TIME_COLUMNS[name] || []).forEach(function (h) {
+    if (cols[h] && freeRows > 0) sheet.getRange(firstFree, cols[h], freeRows, 1).setNumberFormat('@');
   });
   if (name === 'tickets') {
     const statusRule = SpreadsheetApp.newDataValidation()
@@ -2105,13 +2465,15 @@ function sendNow() {
 }
 
 /**
- * Sheet menu. The manifest has no script.container.ui scope (§12.1, S1 finding 14): if the menu can't be added
- * without it, nothing else depends on it, so a failure here is swallowed.
+ * Sheet menu (§12.2). Uses the script.container.ui scope (§12.1), which also lets setupDesk show the PIN dialog.
+ * Approval still uses the edit trigger (§11.2), so a failure here is swallowed.
  */
 function onOpen(e) {
   try {
     SpreadsheetApp.getUi()
       .createMenu('Print desk')
+      .addItem('Set up the desk', 'setupDesk')
+      .addItem('Set or change the PIN', 'changeDeskPin')
       .addItem('Send emails now', 'sendNow')
       .addItem('Unlock the gate', 'unlockGate')
       .addToUi();
@@ -2145,6 +2507,46 @@ function escapeCell_(value) {
 function unescapeCell_(value) {
   if (typeof value !== 'string' || value.length < 2 || value.charAt(0) !== "'") return value;
   return FORMULA_START_.test(value.slice(1)) ? value.slice(1) : value;
+}
+
+/** A value on its way into tab `name`, column `header`: a Date bound for a time column becomes text, strings are escaped. */
+function cellValue_(name, header, value) {
+  if (isDate_(value) && isTimeColumn_(name, header)) return cellTime_(value);
+  return escapeCell_(value);
+}
+
+function isTimeColumn_(name, header) {
+  return (TIME_COLUMNS[name] || []).indexOf(header) >= 0;
+}
+
+/** Before a time is written to a cell: make it plain text so Sheets keeps the ISO string as typed (§5.2). */
+function ensureTextCell_(range) {
+  if (range.getNumberFormat() !== '@') range.setNumberFormat('@');
+}
+
+/**
+ * Before appendRow: the row it will land on gets its time cells formatted as text. On or past the last row, the tab
+ * first grows by 500 formatted rows (formatTab_), so a concurrent append still lands on a formatted row. One read of
+ * the row's formats per append; every time cell that isn't '@' is set.
+ */
+function prepareAppend_(sheet, name, cols) {
+  const times = (TIME_COLUMNS[name] || []).filter(function (h) {
+    return cols[h];
+  });
+  if (!times.length) return;
+  const r = sheet.getLastRow() + 1;
+  if (r >= sheet.getMaxRows()) {
+    sheet.insertRowsAfter(sheet.getMaxRows(), 500);
+    formatTab_(sheet, name);
+  }
+  let width = 0;
+  times.forEach(function (h) {
+    if (cols[h] > width) width = cols[h];
+  });
+  const formats = sheet.getRange(r, 1, 1, width).getNumberFormats()[0];
+  times.forEach(function (h) {
+    if (formats[cols[h] - 1] !== '@') sheet.getRange(r, cols[h]).setNumberFormat('@');
+  });
 }
 
 /** {header: 1-based column} from row 1. First occurrence wins; blank headers are ignored. */
@@ -2298,7 +2700,10 @@ function makeTable_(name, sheet, cols) {
         return 0;
       }
       Object.keys(values).forEach(function (h) {
-        sheet.getRange(row, colOf(h)).setValue(escapeCell_(values[h]));
+        const cell = sheet.getRange(row, colOf(h));
+        const v = cellValue_(name, h, values[h]);
+        if (isTimeColumn_(name, h) && v !== '') ensureTextCell_(cell);
+        cell.setValue(v);
       });
       return row;
     },
@@ -2333,8 +2738,9 @@ function makeTable_(name, sheet, cols) {
       const row = [];
       for (let i = 0; i < width; i += 1) row.push('');
       Object.keys(record).forEach(function (h) {
-        row[colOf(h) - 1] = escapeCell_(record[h]);
+        row[colOf(h) - 1] = cellValue_(name, h, record[h]);
       });
+      prepareAppend_(sheet, name, cols);
       sheet.appendRow(row);
       return sheet.getLastRow();
     },
@@ -2343,7 +2749,10 @@ function makeTable_(name, sheet, cols) {
      * this stays for tests and setup only.
      */
     setCell: function (rowNumber, header, value) {
-      sheet.getRange(rowNumber, colOf(header)).setValue(escapeCell_(value));
+      const cell = sheet.getRange(rowNumber, colOf(header));
+      const v = cellValue_(name, header, value);
+      if (isTimeColumn_(name, header) && v !== '') ensureTextCell_(cell);
+      cell.setValue(v);
     },
     getCell: function (rowNumber, header) {
       return unescapeCell_(sheet.getRange(rowNumber, colOf(header)).getValue());
@@ -2394,8 +2803,9 @@ function logEvent_(entry) {
     const out = [];
     for (let i = 0; i < width; i += 1) out.push('');
     SHEET_SCHEMA.log.forEach(function (h) {
-      out[cols[h] - 1] = escapeCell_(row[h]);
+      out[cols[h] - 1] = cellValue_('log', h, row[h]);
     });
+    prepareAppend_(sheet, 'log', cols);
     sheet.appendRow(out);
     result.written = true;
     return result;
@@ -2419,7 +2829,7 @@ function sanitizeLogEntry_(entry) {
   detail = detail.replace(/[\u0000-\u001f\u007f]+/g, ' ');
   if (detail.length > LOG_DETAIL_MAX) detail = detail.slice(0, LOG_DETAIL_MAX - 3) + '...';
   return {
-    at: new Date(),
+    at: cellTime_(),
     level: level,
     action: action,
     ticket: ticket,
@@ -2530,7 +2940,7 @@ function actionSubmit_(req) {
     setProp_(PROP.NEXT_TICKET, n + 1);
 
     const nonce = randomHex_(32);
-    const now = new Date();
+    const now = cellTime_();
     const row = t.append({
       ticket: n,
       status: 'new',
@@ -3001,7 +3411,7 @@ function actionTicketReply_(req) {
     if (todayCount >= limit_('LIMIT_REPLIES_PER_TICKET_PER_DAY')) throw deskError_('RATE_LIMITED', { scope: 'ticket' });
     if (dayCounters_().replies >= limit_('LIMIT_REPLIES_PER_DAY')) throw deskError_('RATE_LIMITED', { scope: 'day' });
 
-    const now = new Date();
+    const now = cellTime_();
     t.append({ ticket: n, author: 'requester', body: body, created_at: now, sys_msg_id: id });
     bumpDayCounter_('replies', 1);
     requireTable_('tickets').setByKey('ticket', n, ticket._row, { last_activity_at: now });
@@ -3159,7 +3569,7 @@ function tickStatuses_(deadline) {
       return;
     }
     if (s === normalizeStatus_(rec.sys_status_notified)) return;
-    const now = new Date();
+    const now = cellTime_();
     const values = { sys_status_notified: s, sys_status_changed_at: now, last_activity_at: now };
     const emailed = String(rec.sys_status_emails)
       .split(',')
@@ -3231,7 +3641,7 @@ function tickMessages_(deadline) {
     let id = String(m.sys_msg_id);
     if (!id) {
       id = randomHex_(32);
-      const now = new Date();
+      const now = cellTime_();
       const row = t.setByKey(['ticket', 'author', 'body', 'sys_msg_id'], [m.ticket, m.author, m.body, ''], m._row, {
         created_at: now,
         sys_msg_id: id,
@@ -3513,7 +3923,7 @@ function actionUploadStart_(req) {
     bytes_received: 0,
     status: 'open',
     drive_file_id: '',
-    created_at: new Date(),
+    created_at: cellTime_(),
   });
   setProp_(PROP.UPLOAD_URI_PREFIX + uploadId, started.uri);
   return { uploadId: uploadId, chunkSize: LIMITS.chunkSize };
@@ -3971,6 +4381,14 @@ function sigMatches_(parts, signature) {
 
 function isDate_(v) {
   return Object.prototype.toString.call(v) === '[object Date]' && !isNaN(v.getTime());
+}
+
+/**
+ * A time as Sheet cell text (TIME_COLUMNS): ISO 8601 UTC with milliseconds, e.g. 2026-12-04T06:53:31.123Z. Text, so
+ * no time zone conversion can touch it; milliseconds, so "after the last digest" (LAST_DIGEST_AT, ms) stays exact.
+ */
+function cellTime_(date) {
+  return (date || new Date()).toISOString();
 }
 
 /** ISO-8601 UTC with seconds precision, e.g. 2026-12-03T18:00:00Z (the API's timestamp format). */

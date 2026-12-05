@@ -31,7 +31,7 @@ Verified against Google's docs on 2026-12-03 unless marked.
 | F12 | Drive `about.get` is authorized by `drive.file`; it returns `storageQuota` (`limit`, `usage`, `usageInDriveTrash`) | [about.get](https://developers.google.com/workspace/drive/api/reference/rest/v3/about/get) | `daily` can check free space without a broader scope (§11) |
 | F13 | *Unverified:* an installable `onEdit` fires for edits made in the Sheets **mobile** apps | none | Checked in R1. If not, Brian approves from a computer; held rows show in the digest (§11.2) |
 | F15 | *Unverified:* in an installable on-edit trigger, `e.user.getEmail()` returns the editing user's address when the owner edits his own Sheet (Google documents `e.user` as available "depending on security restrictions") | none | `onOwnerEdit` signs only when it equals `OWNER_EMAIL`, so if it comes back blank nothing is signed (fail safe: held rows show in the digest). Checked in R1 with the desk reply typed on a computer |
-| F14 | *Unverified (M1 review #4; Google's docs couldn't be fetched from the build sandbox):* Drive REST calls through `UrlFetchApp` with `ScriptApp.getOAuthToken()` work in the script's default Cloud project without enabling the Drive API there; and whether adding the Drive advanced service (`enabledAdvancedServices`, which would enable it) adds any OAuth scope beyond §12.1 | none | **Decided after the M2 security review:** the manifest enables the Drive advanced service (§12.1) so Google turns the Drive API on for the script's project; the code still calls Drive REST through `UrlFetchApp`, never the `Drive.` object (a test checks), and `oauthScopes` stay exactly the six of §12.1 (a test checks). R1 checks it: the consent screen lists exactly those six; `setup()` creating the Drive folders is the first Drive call, and a `403` there (logged as `HTTP 403`) means adding the Drive service once in the editor (§16) |
+| F14 | *Unverified (M1 review #4; Google's docs couldn't be fetched from the build sandbox):* Drive REST calls through `UrlFetchApp` with `ScriptApp.getOAuthToken()` work in the script's default Cloud project without enabling the Drive API there; and whether adding the Drive advanced service (`enabledAdvancedServices`, which would enable it) adds any OAuth scope beyond §12.1 | none | **Decided after the M2 security review:** the manifest enables the Drive advanced service (§12.1) so Google turns the Drive API on for the script's project; the code still calls Drive REST through `UrlFetchApp`, never the `Drive.` object (a test checks), and `oauthScopes` stay exactly those of §12.1 (a test checks; seven since `script.container.ui` was added on 2026-12-03). R1 checks it: the consent screen lists exactly those; `setup()` creating the Drive folders is the first Drive call, and a `403` there (logged as `HTTP 403`) means adding the Drive service once in the editor (§16) |
 
 The `docs/platform-facts.md` file holds the same list for the repo.
 
@@ -91,7 +91,7 @@ The path is not a secret (the repo is public); the PIN and link keys are the con
 ### 5.1 Script Properties (Project Settings > Script properties)
 | Key | Set by | Value |
 |---|---|---|
-| `PRINT_DESK_PIN` | **Brian only** | the PIN, ≥ 6 characters and not weak (§7), else gate closed; 8+ characters or a short phrase recommended. Never logged, never returned |
+| `PRINT_DESK_PIN` | **Brian only**, through the Sheet's PIN dialog (`saveDeskPin`, owner only, §12.3) | the PIN, ≥ 6 characters and not weak (§7), else gate closed; 8+ characters or a short phrase recommended. Never logged, never returned |
 | `HMAC_SECRET` | `setup()` | 64 hex chars (SHA-256 of two `getUuid()` + time) |
 | `LINK_SECRET` | `setup()` | 64 hex chars, same method; `rotateLinkSecret()` replaces it (kills every link) |
 | `NEXT_TICKET` | `setup()` seeds `1101` | next number |
@@ -120,6 +120,38 @@ writes as text gets number format `@` (plain text) and every string the app writ
 first. **Owner** below means Brian in the Sheets UI. The Lead only reads (§12.4, ADR 0002); where the tables below
 say "Lead" as a writer, that was the pre-ADR 0002 design: in v1 it writes nothing.
 
+**Times are text (decision, 2026-12-04).** Live, a Date the desk wrote to the Sheet and read back came back 8 hours
+early (a lockout email named the wrong time). The suspected cause is the Sheet's own time zone (America/Los_Angeles,
+a new Sheet's default) differing from the script's (America/Chicago), but 8 h is Los Angeles' offset from UTC, not the
+2 h between the two zones, and we can't run Apps Script to confirm. So the desk no longer depends on how Sheets
+converts Dates: every time column (`TIME_COLUMNS`: the `datetime` columns below, `messages.created_at` and
+`sys_emailed_at`, `uploads.created_at`, `outbox.created_at` and `sent_at`, `log.at`) is written as ISO 8601 UTC text
+with milliseconds (`cellTime_`, e.g. `2026-12-04T06:53:31.123Z`) into a `@` cell, and read with `cellDate_`, which
+also reads Date cells from before the change. `setup()` moves any such Date cells to text once (a `SETUP` change
+entry), formats the columns `@`, and writes make the target cell `@` first if it isn't. The API's own time format
+(`isoUtc_`, seconds) is unchanged. `setup()` still aligns the Sheet's time zone with the script's (display, `NOW()`)
+and logs `TZ_CHECK` (a Date round trip through a spare log cell, before and after) as evidence of the skew.
+
+**Invariant:** every Sheet timestamp is ISO UTC text written by `cellTime_` into a `@` cell and read only via
+`cellDate_`. Sites (2026-12-04):
+- *Writes (`cellTime_`):* `queueMail_` (outbox `created_at`); `sendOutboxRow_` and `claimOutboxRow_` (`sent_at`);
+  `markDeskReplyEmailed_` (`messages.sys_emailed_at`, `tickets.last_activity_at`); `sanitizeLogEntry_` (log `at`);
+  `actionSubmit_` (`created_at`, `last_activity_at`, `sys_status_changed_at`); `actionTicketReply_`
+  (`messages.created_at`, `tickets.last_activity_at`); tick status step in `triggers.gs` (`sys_status_changed_at`,
+  `last_activity_at`, `sys_closed_at`); tick message pick-up (`messages.created_at`); daily purge
+  (`sys_files_purged_at`); `markDigestSent_` (`sys_owner_notified_at`, `messages.sys_emailed_at`); `upload.start` in
+  `uploads.gs` (`uploads.created_at`). Guards in `sheet.gs`: `cellValue_` turns any Date bound for a time column into
+  text; `setByKey`/`setCell` make the cell `@` first (`ensureTextCell_`); `append` and `logEvent_` format the next row
+  first and grow a full tab (`prepareAppend_`). `setup()`: `formatTab_` (columns `@`), `migrateTimeCells_` (legacy
+  Dates to text under the tick claim and the lock, only cells still holding the Date read, corrected by the "before"
+  `TZ_CHECK` skew; time columns are formatted `@` only below the data).
+- *Reads (`cellDate_`):* `renderOwnerMail_` (lockout/sharing/storage time); `outboxClaimable_` (claim staleness);
+  `actionSubmit_` same-email-today limit and `actionTicketReply_` per-ticket-today limit; `ticketView_` (`createdAt`,
+  `statusChangedAt`); `visibleMessages_` and the reply result (message `at`); `collectDigest_` (drafts, stuck uploads,
+  log `at`); `closedLongAgo_` (links.gs); `dailyPurgeClosed_`, `dailyPurgeStaging_`, `dailyRetentionReminder_`,
+  `dailyTrim_` (log and outbox), `isStaleStagingUpload_`; tick's `sys_closed_at` check. Presence-only checks
+  (`String(x) !== ''`) need no parse. `need_by` is not a timestamp: it is the requester's `yyyy-mm-dd` text.
+
 **`tickets`** (one row per ticket; the web app writes whole rows only on create, then single cells)
 | # | Header | Type | Written by | Notes |
 |---|---|---|---|---|
@@ -141,16 +173,16 @@ say "Lead" as a writer, that was the pre-ADR 0002 design: in v1 it writes nothin
 | 16 | `filament_cost` | text | **owner only** | free text ≤ 80 chars, e.g. `$1.40 (45 g PETG)`; blank, unsigned or over the cap hides the cost row (§11.2) |
 | 17 | `ready_note` | text | **owner only** | pickup note ≤ 500 chars, shown in the Ready banner and email only when signed (§11.2) |
 | 18 | `send_new_link` | checkbox | **owner only** | tick to revoke the old link and email a new one (to the signed address, §9) |
-| 19 | `created_at` | datetime | app | |
-| 20 | `last_activity_at` | datetime | app | requester reply, desk reply email, status change |
+| 19 | `created_at` | datetime (ISO text) | app | |
+| 20 | `last_activity_at` | datetime (ISO text) | app | requester reply, desk reply email, status change |
 | 21 | `sys_status_notified` | text | app | last status the tick processed |
-| 22 | `sys_status_changed_at` | datetime | app | |
+| 22 | `sys_status_changed_at` | datetime (ISO text) | app | |
 | 23 | `sys_status_emails` | text | app | statuses already emailed, e.g. `printing,ready` (each at most once) |
-| 24 | `sys_closed_at` | datetime | app | set on entering done/cancelled, cleared on reopen |
-| 25 | `sys_files_purged_at` | datetime | app | |
+| 24 | `sys_closed_at` | datetime (ISO text) | app | set on entering done/cancelled, cleared on reopen |
+| 25 | `sys_files_purged_at` | datetime (ISO text) | app | |
 | 26 | `sys_link_nonce` | text | app | 32 hex; new value = new link |
 | 27 | `sys_session_id` | text | app | session that created it (idempotent submit) |
-| 28 | `sys_owner_notified_at` | datetime | app | included in a digest |
+| 28 | `sys_owner_notified_at` | datetime (ISO text) | app | included in a digest |
 | 29 | `sys_folder_id` | text | app | Drive folder id |
 | 30 | `sys_email_sig` | text | app | `sig(["email", n, lower(requester_email)])` written at create (§9). Mismatch = send nothing |
 | 31 | `sys_owner_sig` | text | app (`onOwnerEdit`) | `sig(["owner", n, ready_note, filament_cost])` (§11.2) |
@@ -740,28 +772,39 @@ Giving the Lead (or any automated writer) write access again requires the parked
 ### 12.1 Manifest (`appsscript.json`)
 `"timeZone":"America/Chicago"`, `"runtimeVersion":"V8"`, `"webapp":{"executeAs":"USER_DEPLOYING","access":"ANYONE_ANONYMOUS"}`,
 `"oauthScopes"`: `spreadsheets.currentonly`, `drive.file`, `script.send_mail`, `script.external_request`,
-`script.scriptapp`, `userinfo.email` (all under `https://www.googleapis.com/auth/`), and
+`script.scriptapp`, `userinfo.email`, `script.container.ui` (all under `https://www.googleapis.com/auth/`), and
 `"dependencies":{"enabledAdvancedServices":[{"userSymbol":"Drive","serviceId":"drive","version":"v3"}]}` (F14: only so
 the Drive API is on for the script's project; added after the M2 security review). The code uses no `DriveApp`, no
 `GmailApp` and no `Drive.` advanced-service calls (a test checks; Drive goes through `drive.gs` REST). **Any change to this scope list needs a new `security-engineer` review first** (finding 14), including
-the §16 fallbacks: `spreadsheets` for `openById` (reaches every Sheet Brian has) and `script.container.ui` for the
-`onOpen` menu, which is added only if R1 shows the menu fails without it. Nothing security-relevant depends on the
-menu: approval uses the edit trigger (§11.2).
+the §16 fallback `spreadsheets` for `openById` (reaches every Sheet Brian has). `script.container.ui` (2026-12-03,
+pending that review) lets the bound script show the `onOpen` menu and the PIN dialog (§12.3) in this Sheet only; it
+grants no data access. Approval still uses the edit trigger (§11.2), not the menu.
 
 ### 12.2 Brian's setup (once; this is the production deploy, hard stop 1, done by Brian)
-README.md in `apps-script/print-desk/` carries these as numbered one-action steps:
+Default path (2026-12-03): a desktop setup script creates the Sheet-bound project with clasp, pushes and deploys it;
+then, in the Sheet, **Print desk > Set up the desk** (`setupDesk`: runs `setup()`, then the PIN dialog of §12.3) >
+Allow > type the PIN twice. README.md also keeps the manual path below as a developer fallback, with the PIN step
+done from the menu.
+Manual path, numbered one-action steps in README.md:
 create the Sheet "Print Desk inbox" → Extensions > Apps Script → paste `dist/Code.gs` and `appsscript.json` (Project
-Settings > "Show appsscript.json") → run `setup` and approve the scopes → Project Settings > Script properties > Add
-`PRINT_DESK_PIN` → Deploy > New deployment > Web app (Execute as Me, Anyone) → copy the `/exec` URL into the thread
+Settings > "Show appsscript.json") → run `setup` and approve the scopes → in the Sheet, **Print desk > Set or change
+the PIN** → Deploy > New deployment > Web app (Execute as Me, Anyone) → copy the `/exec` URL into the thread
 (not a secret). The team puts it in `js/config.js`. Code updates: Deploy > Manage deployments > edit > New version (the
 URL stays the same).
 
 ### 12.3 PIN
-- Set or change: Project Settings > Script properties > `PRINT_DESK_PIN` > Edit > Save. Works at once, no redeploy,
-  open sessions end. **Recommended: 8 or more characters, or a short phrase of 2-3 words** (the app enforces at
-  least 6 and refuses weak ones such as `123456`, `111111`, `121212`, `abcdef` or common passwords, §7, by keeping
+- Set or change: in the Sheet, **Print desk > Set or change the PIN** (or **Set up the desk**). A modal dialog
+  (`HtmlService`, inline CSS/JS, no external resources) has two password fields and calls
+  `google.script.run.saveDeskPin(pin, again)`. `saveDeskPin` is the only code that writes `PRINT_DESK_PIN`: it refuses
+  unless `Session.getActiveUser()` is non-empty and equals `OWNER_EMAIL` (case-insensitive; empty in the anonymous
+  web app, and it is not a `doPost` action), refuses non-strings, over 64 characters, a mismatch after trim+NFC, under
+  6 characters or weak, then stores the normalised PIN under the script lock, clears `GATE_FAILS` and
+  `GATE_LOCKED_UNTIL`, and logs `PIN_SET` with no value, length or hash. Works at once, no redeploy, open sessions
+  end. Editing the Script property by hand still works as a fallback.
+- **Recommended: 8 or more characters, or a short phrase of 2-3 words** (the app enforces at least 6 and refuses weak ones such as `123456`, `111111`, `121212`, `abcdef` or common passwords, §7, by keeping
   the desk closed). Give it to people in person or by text, not in a group chat.
-- Locked out: run `unlockGate` from the editor, or delete `GATE_LOCKED_UNTIL`.
+- Locked out: **Print desk > Unlock the gate** (`unlockGate`), or delete `GATE_LOCKED_UNTIL`. Saving a new PIN also
+  clears the lockout.
 - Never paste the PIN into a thread, the Sheet, a doc or a PR. The team never needs it; tests use fake PINs only.
 - Sharing the Sheet with edit rights also shares the script and its Script Properties (bound script): don't.
 

@@ -123,7 +123,7 @@ test('log writer keeps only level/action/ticket/code/detail and drops pin, sessi
     { level: row.level, action: row.action, ticket: row.ticket, code: row.code, detail: row.detail },
     { level: 'warn', action: 'gate.unlock', ticket: 1101, code: 'PIN_WRONG', detail: 'HTTP 503' },
   );
-  assert.equal(Object.prototype.toString.call(row.at), '[object Date]');
+  assert.match(row.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, 'times are ISO text (§5.2)');
 });
 
 test('log detail is scrubbed of secret-looking text, and bad level/code/ticket values are normalised', () => {

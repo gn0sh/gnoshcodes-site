@@ -19,6 +19,7 @@ import {
   createContentService,
   createScriptApp,
   createSession,
+  createHtmlService,
   createConsole,
 } from './services.mjs';
 import { createDrive, createUrlFetch } from './drive.mjs';
@@ -33,11 +34,13 @@ export function createHarness(opts = {}) {
   const cache = createCache({ clock });
   const mail = createMail({ clock, lockState: lock.state, quota: opts.mailQuota ?? 100 });
   const script = createScriptApp({ token: 'test-oauth-token' });
-  const sheets = createSpreadsheetApp({ name: 'Print Desk inbox' });
+  const sheets = createSpreadsheetApp({ name: 'Print Desk inbox', timeZone: opts.sheetTimeZone, readSkewMs: opts.sheetReadSkewMs });
   const drive = createDrive({ clock, token: script.token, ownerEmail: OWNER_EMAIL });
   const urlFetch = createUrlFetch({ drive });
   const out = createConsole();
   const Utilities = createUtilities({ clock });
+  const session = createSession({ ownerEmail: OWNER_EMAIL, timeZone: 'America/Chicago', activeEmail: opts.activeUser ?? '' });
+  const html = createHtmlService();
 
   const sandbox = {
     __clock: clock,
@@ -50,7 +53,8 @@ export function createHarness(opts = {}) {
     UrlFetchApp: urlFetch.service,
     ContentService: createContentService(),
     ScriptApp: script.service,
-    Session: createSession({ ownerEmail: OWNER_EMAIL, timeZone: 'America/Chicago' }),
+    Session: session.service,
+    HtmlService: html.service,
     Logger: out.Logger,
     console: out.console,
   };
@@ -111,6 +115,11 @@ export function createHarness(opts = {}) {
     script,
     ss: sheets.ss,
     ui: sheets.ui,
+    html: html.state,
+    /** Who is at the keyboard for menu items and the PIN dialog ('' = anonymous, as in the web app). */
+    setActiveUser(email) {
+      session.state.activeEmail = email;
+    },
     drive,
     urlFetch,
     console: out.lines,

@@ -120,7 +120,7 @@ function tickStatuses_(deadline) {
       return;
     }
     if (s === normalizeStatus_(rec.sys_status_notified)) return;
-    const now = new Date();
+    const now = cellTime_();
     const values = { sys_status_notified: s, sys_status_changed_at: now, last_activity_at: now };
     const emailed = String(rec.sys_status_emails)
       .split(',')
@@ -192,7 +192,7 @@ function tickMessages_(deadline) {
     let id = String(m.sys_msg_id);
     if (!id) {
       id = randomHex_(32);
-      const now = new Date();
+      const now = cellTime_();
       const row = t.setByKey(['ticket', 'author', 'body', 'sys_msg_id'], [m.ticket, m.author, m.body, ''], m._row, {
         created_at: now,
         sys_msg_id: id,

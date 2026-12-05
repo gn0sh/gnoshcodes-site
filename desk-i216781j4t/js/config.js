@@ -14,7 +14,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
 // Where the desk's backend lives. Task D2 puts the real /exec URL here at release.
 export const API_URL_PLACEHOLDER = "https://script.google.com/macros/s/REPLACE_WITH_DEPLOYMENT_ID/exec";
-export const API_URL_DEFAULT = API_URL_PLACEHOLDER;
+export const API_URL_DEFAULT = "https://script.google.com/macros/s/AKfycbywUstlJz7cEMJ3pqtyLNvmawb3rru-hlEmDvB8eXSHS5zwIA26J3Xmt35U6FXBdRhVBQ/exec";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 

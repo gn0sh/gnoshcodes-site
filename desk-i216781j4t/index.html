@@ -76,14 +76,14 @@
 
       <div class="field">
         <label for="f-modelLink">Link to the model</label>
-        <p class="hint" id="h-modelLink">For example a Printables, MakerWorld or Thingiverse page. A new print needs a link or a model file.</p>
+        <p class="hint" id="h-modelLink">Please attach the file below if you can. Links often can't be downloaded here, for example MakerWorld, Amazon product pages, maker support sites (HP, Dymo, the Bambu wiki), private Google Drive or Docs links, and any page you have to sign in to. A request with only a link may take longer. A new print needs a link or a model file.</p>
         <input id="f-modelLink" name="modelLink" type="url" inputmode="url" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://" aria-describedby="h-modelLink e-modelLink">
         <p id="e-modelLink" class="field-error" hidden></p>
       </div>
 
       <div class="field" id="g-model">
         <label for="f-model">Model file</label>
-        <p class="hint" id="h-model">STL, 3MF or STEP, up to 25 MB. Use this instead of a link, or as well.</p>
+        <p class="hint" id="h-model">STL, 3MF or STEP, up to 25 MB. Attaching the file is the only sure way: please attach it even if you also add a link.</p>
         <input id="f-model" name="modelFile" type="file" accept=".stl,.3mf,.step,.stp" aria-describedby="h-model e-model">
         <ul id="model-list" class="file-list" aria-label="Model file"></ul>
         <p id="e-model" class="field-error" hidden></p>

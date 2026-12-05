@@ -92,6 +92,14 @@ function isDate_(v) {
   return Object.prototype.toString.call(v) === '[object Date]' && !isNaN(v.getTime());
 }
 
+/**
+ * A time as Sheet cell text (TIME_COLUMNS): ISO 8601 UTC with milliseconds, e.g. 2026-12-04T06:53:31.123Z. Text, so
+ * no time zone conversion can touch it; milliseconds, so "after the last digest" (LAST_DIGEST_AT, ms) stays exact.
+ */
+function cellTime_(date) {
+  return (date || new Date()).toISOString();
+}
+
 /** ISO-8601 UTC with seconds precision, e.g. 2026-12-03T18:00:00Z (the API's timestamp format). */
 function isoUtc_(date) {
   return new Date(Math.floor(date.getTime() / 1000) * 1000).toISOString().replace('.000Z', 'Z');
