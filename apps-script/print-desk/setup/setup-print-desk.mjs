@@ -413,15 +413,38 @@ function warnIfEarlierGrantLive() {
 // Tokens of earlier (partial) sign-ins whose quiet revoke wasn't confirmed. Every later non-quiet sign-out retries
 // each one on its own (another Google account may have been picked), and Brian is told if any stays unconfirmed.
 let pendingEarlier = [];
+/**
+ * One revoke for an earlier grant. Google answers 400 "invalid_token" for a token that is already revoked (for example
+ * by the later sign-in's revoke, which ends the same grant): that token can't be used any more, so it counts as done.
+ */
+async function revokeEarlierOne(token, ms) {
+  try {
+    const res = await fetch(revokeUrl(), {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token }).toString(),
+      signal: AbortSignal.timeout(ms),
+      redirect: "error", // never forward the token to another host
+    });
+    if (res.ok) return true;
+    if (res.status === 400) { try { return (await res.json())?.error === "invalid_token"; } catch { return false; } }
+    return false;
+  } catch {
+    return false;
+  }
+}
 async function retryEarlier(totalMs) {
-  if (!pendingEarlier.length) return;
+  if (!pendingEarlier.length || env.PD_SKIP_REVOKE === "1") { pendingEarlier = []; delete result.earlierRevokeUnconfirmed; return; }
   const list = [...pendingEarlier];
   const refresh = list.filter(isRefresh);
   const targets = refresh.length ? refresh : list;
   const failed = [];
-  for (const t of targets) if ((await revokeTokens([t], Math.max(200, Math.floor(totalMs / targets.length)))) !== true) failed.push(t);
+  const deadline = Date.now() + totalMs;
+  for (const t of targets) {
+    const left = deadline - Date.now();
+    if (left < 100 || !(await revokeEarlierOne(t, left))) failed.push(t);
+  }
   pendingEarlier = pendingEarlier.filter((t) => !list.includes(t) || failed.includes(t));
-  if (env.PD_SKIP_REVOKE === "1") pendingEarlier = [];
   if (!pendingEarlier.length) delete result.earlierRevokeUnconfirmed;
 }
 function warnSignOut(extra = "") {
@@ -434,7 +457,15 @@ function warnSignOut(extra = "") {
  * (false while the revoke is in flight, so an interrupt mid-revoke reports "not confirmed") and
  * result.authFolderDeleted. Safe to run twice at once (finish + interrupt): a confirmed revoke is never downgraded.
  */
-async function signOutAndClean({ totalMs = 10000, fast = false, quiet = false } = {}) {
+let earlierRetryDone = false; // the finish stage's sign-out already retried earlier grants
+async function signOutAndClean({ totalMs = 10000, fast = false, quiet = false, retry = true } = {}) {
+  const deadline = Date.now() + totalMs;
+  // The current sign-in first, then earlier ones with the time left (one shared deadline, so Ctrl+C finishes in time).
+  try { await signOutCurrent(deadline, fast, quiet); } finally {
+    if (!quiet && retry) await retryEarlier(Math.max(0, deadline - Date.now()));
+  }
+}
+async function signOutCurrent(deadline, fast, quiet) {
   if (authDir) {
     const dir = authDir;
     authDir = null;
@@ -443,14 +474,13 @@ async function signOutAndClean({ totalMs = 10000, fast = false, quiet = false } 
     result.authFolderDeleted = !fs.existsSync(dir);
     if (!result.authFolderDeleted) warnSignOut(` and delete the folder ${dir}`);
   }
-  if (!quiet) await retryEarlier(fast ? Math.min(totalMs, 1000) : totalMs);
   if (!liveTokens.length) {
     if (!("revoked" in result)) result.revoked = null;
     return;
   }
   const tokens = [...liveTokens];
   if (result.revoked !== true) result.revoked = env.PD_SKIP_REVOKE === "1" ? "skipped" : false;
-  const r = await revokeTokens(tokens, totalMs);
+  const r = await revokeTokens(tokens, Math.max(100, deadline - Date.now()));
   // One finished attempt per token (an interrupt meanwhile still retries them: they stay listed until here).
   liveTokens = liveTokens.filter((t) => !tokens.includes(t));
   if (quiet && r === false) for (const t of tokens) if (!pendingEarlier.includes(t)) pendingEarlier.push(t);
@@ -512,11 +542,7 @@ function onSignal() {
   const t0 = Date.now();
   try { if (currentChild) currentChild.kill(); } catch { /* already gone */ }
   setTimeout(() => process.exit(130), ABORT_DEADLINE_MS);
-  (async () => {
-    try {
-      await signOutAndClean({ fast: true, totalMs: Math.max(200, ABORT_DEADLINE_MS - 500 - (Date.now() - t0)) });
-    } catch { /* best effort */ }
-    warnIfEarlierGrantLive();
+  const record = () => {
     result.interrupted = true;
     if (result.execUrl) {
       result.ok = true; // the web app is deployed; only the tidy-up was cut short
@@ -526,6 +552,14 @@ function onSignal() {
       result.error = "The setup window was closed or stopped before it finished.";
     }
     writeResult();
+  };
+  (async () => {
+    record(); // first, so a hard exit at the deadline still leaves a result file
+    try {
+      await signOutAndClean({ fast: true, totalMs: Math.max(200, ABORT_DEADLINE_MS - 500 - (Date.now() - t0)) });
+    } catch { /* best effort */ }
+    warnIfEarlierGrantLive();
+    record();
     process.exit(130);
   })();
 }
@@ -833,6 +867,7 @@ async function main() {
     stage = "finish";
     step("Signing this computer out of Google and finishing");
     await signOutAndClean();
+    earlierRetryDone = true;
     if (result.revoked !== false && result.authFolderDeleted && !result.earlierAuthFolderLeft) say("  Signed out; the temporary sign-in file is deleted.");
     const prev = existing.deployment;
     const scopesChanged = mode === "update" && (!Array.isArray(prev.oauthScopes) ||
@@ -868,7 +903,7 @@ async function main() {
     return result.ok ? 0 : 1;
   } finally {
     if (!aborting) {
-      try { await signOutAndClean(); } catch { /* reported inside */ }
+      try { await signOutAndClean({ retry: !earlierRetryDone }); } catch { /* reported inside */ }
       warnIfEarlierGrantLive();
       writeResult();
     }

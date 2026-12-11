@@ -468,6 +468,51 @@ test("scope check: an earlier grant whose revoke failed is retried on its own at
   });
 });
 
+test("scope check: an earlier token Google calls invalid_token (already revoked) counts as signed out", async () => {
+  const c = ctx();
+  const seen = { tokeninfo: [], revokes: [] };
+  const revoked = new Set();
+  await withServer(async (req, res) => {
+    if (req.url.startsWith("/revoke")) {
+      const b = await readBody(req);
+      seen.revokes.push(b);
+      // A blip on the first sign-in's revoke; afterwards one revoke ends the whole grant (both tokens).
+      if (seen.tokeninfo.length < 2) { res.writeHead(503); res.end("{}"); return; }
+      if (revoked.size) { res.writeHead(400); res.end('{"error":"invalid_token"}'); return; }
+      revoked.add(b); res.writeHead(200); res.end("{}"); return;
+    }
+    return scopeServer([PARTIAL_SCOPES, ALL_SCOPES], seen)(req, res);
+  }, async (base) => {
+    const r = await runInteractive(c, { env: { ...scopeEnv(base), FAKE_VARY_TOKENS: "1" } });
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.doesNotMatch(r.out, /myaccount\.google\.com/);
+    const res = readJson(c.resultFile);
+    assert.equal(res.revoked, true);
+    assert.ok(!("earlierRevokeUnconfirmed" in res));
+  });
+});
+
+test("scope check: Ctrl+C while every revoke hangs still exits in time with a result file and the warning", { skip: process.platform === "win32" }, async () => {
+  const c = ctx();
+  const seen = { tokeninfo: [], revokes: [] };
+  await withServer(async (req, res) => {
+    if (req.url.startsWith("/revoke")) { seen.revokes.push(await readBody(req)); return; } // never answers
+    return scopeServer([PARTIAL_SCOPES, ALL_SCOPES], seen)(req, res);
+  }, async (base) => {
+    let sentAt = 0;
+    const r = await runInteractive(c, { env: { ...scopeEnv(base), FAKE_VARY_TOKENS: "1", FAKE_HANG_AT: "push" },
+      onOut: (out, child) => { if (!sentAt && /Uploading the Print Desk code/.test(out)) { sentAt = Date.now(); child.kill("SIGINT"); } } });
+    const took = Date.now() - sentAt;
+    assert.equal(r.code, 130, r.out + r.err);
+    assert.ok(took < 3500, `exited after ${took} ms`);
+    const res = readJson(c.resultFile);
+    assert.equal(res.interrupted, true);
+    assert.equal(res.earlierRevokeUnconfirmed, true);
+    assert.match(r.out, /remove clasp at https:\/\/myaccount\.google\.com\/permissions/);
+    assertNoTokens(r.out, r.err, JSON.stringify(res));
+  });
+});
+
 test("scope check: Ctrl+C after an unconfirmed earlier sign-out tells Brian to remove clasp", { skip: process.platform === "win32" }, async () => {
   const c = ctx();
   const seen = { tokeninfo: [], revokes: [] };
