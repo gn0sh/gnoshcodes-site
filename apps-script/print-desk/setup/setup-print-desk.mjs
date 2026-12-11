@@ -22,7 +22,8 @@
 //   PD_SKIP_REVOKE=1       don't revoke the clasp token at the end (the temp folder is still deleted)
 //   PD_NO_BROWSER=1        print web addresses instead of opening them
 //   PD_SKIP_API_PREFLIGHT=1  skip the "is the Apps Script API setting on?" pre-check
-//   PD_SCRIPT_API_BASE, PD_REVOKE_URL   test endpoints; only http://127.0.0.1:<port> is accepted
+//   PD_SKIP_SCOPE_CHECK=1  skip the "did Google grant every permission?" check after sign-in
+//   PD_SCRIPT_API_BASE, PD_REVOKE_URL, PD_TOKENINFO_URL   test endpoints; only http://127.0.0.1:<port> is accepted
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -38,6 +39,15 @@ const DEPLOY_DESC = "Print Desk";
 const USER_SETTINGS_URL = "https://script.google.com/home/usersettings";
 const PERMISSIONS_URL = "https://myaccount.google.com/permissions";
 const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
+const TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo";
+// What push and deploy need from the sign-in (create-script also needs drive.file). Google's consent page can show a
+// checkbox per permission; a box left unticked leaves the token without that scope, and clasp then fails mid-run with
+// "Request had insufficient authentication scopes" (Dec 5 2026 run). So the run checks the grant before changing anything.
+const SCOPE = "https://www.googleapis.com/auth/";
+const NEEDED_SCOPES = [`${SCOPE}script.projects`, `${SCOPE}script.deployments`, `${SCOPE}script.webapp.deploy`];
+const NEEDED_SCOPES_NEW = [...NEEDED_SCOPES, `${SCOPE}drive.file`];
+const MAX_SIGN_INS = 3; // the first sign-in plus two tries after a partial grant
+const SCOPES_RE = /insufficient authentication scopes/i;
 const API_OFF_RE = /has not enabled the Apps Script API/i;
 const MAX_API_PROMPTS = 3;
 const ID_RE = /^[A-Za-z0-9_-]{10,200}$/;
@@ -543,8 +553,50 @@ async function claspWithApiRetry(stepName, args, opts) {
       await askToTurnOnApi();
       continue;
     }
+    if (SCOPES_RE.test(text)) {
+      throw new StepError(stepName, "Google refused because the sign-in is missing a permission (a box left unticked on " +
+        "Google's sign-in page). Run this again and tick every box. " + tail(text, 4));
+    }
     throw new StepError(stepName, tail(text) || `clasp exited with code ${r.code}`);
   }
+}
+
+// ---------- granted permissions (scopes) ----------
+const tokeninfoUrl = () => (env.PD_TOKENINFO_URL && LOCAL_TEST_URL_RE.test(env.PD_TOKENINFO_URL) ? env.PD_TOKENINFO_URL : TOKENINFO_URL);
+/**
+ * Asks Google which scopes the fresh sign-in really holds. Returns { missing: [...] } (empty when all are there), or
+ * null when Google's answer can't be read (then the run goes on, as before this check existed).
+ * The token goes in a POST body, never in a URL.
+ */
+async function missingScopes(needed) {
+  if (env.PD_SKIP_SCOPE_CHECK === "1" || !authDir) return null;
+  const access = readJson(authFileOf(authDir))?.tokens?.default?.access_token;
+  if (typeof access !== "string" || !access) return null;
+  try {
+    const res = await fetch(tokeninfoUrl(), {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ access_token: access }).toString(),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) return null;
+    const info = await res.json();
+    if (typeof info?.scope !== "string") return null;
+    const granted = new Set(info.scope.split(/\s+/).filter(Boolean));
+    return { missing: needed.filter((s) => !granted.has(s)) };
+  } catch {
+    return null;
+  }
+}
+const shortScope = (s) => s.startsWith(SCOPE) ? s.slice(SCOPE.length) : s;
+function explainMissing(missing) {
+  say("",
+    "Google gave only part of the access this needs. Its sign-in page has a checkbox next to each permission,",
+    "and at least one was left unticked.",
+    `  (Missing: ${missing.map(shortScope).join(", ")})`,
+    "Nothing was changed. This computer was signed out again.",
+    "Next: your browser opens Google's page again. Pick your account, make sure EVERY box on that page is ticked,",
+    "then click the button at the bottom to go on.");
 }
 
 // ---------- main ----------
@@ -628,19 +680,47 @@ async function main() {
     // b. Sign in, into a fresh temp folder only.
     stage = "login";
     step("Signing in to Google");
-    say("  Your browser opens. Pick your Google account and click Allow.");
+    say("  Your browser opens. Pick your Google account. If Google shows boxes to tick, tick EVERY box, then click the",
+      "  button to go on.");
     fs.mkdirSync(stateDir, { recursive: true });
     // OneDrive folders can be reparse points: clasp compares real paths, so hand it the real one everywhere.
     stateDir = fs.realpathSync.native(stateDir);
-    authDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), AUTH_PREFIX)));
-    fs.writeFileSync(path.join(authDir, "owner.json"), JSON.stringify({ pid: process.pid }));
-    const authFile = authFileOf(authDir);
-    const base = ["-A", authFile, "-P", stateDir];
-    const login = await runClasp(["-A", authFile, "-P", authDir, "login"], { cwd: authDir, stream: true });
-    keepTokens(readTokens(authFile)); // in memory from now on, for redaction and the sign-out
-    if (login.code !== 0 || !isFile(authFile)) {
-      throw new StepError("login", tail(`${login.stdout}\n${login.stderr}`) || "Sign-in did not finish.");
+    let authFile;
+    for (let signIn = 1; ; signIn++) {
+      authDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), AUTH_PREFIX)));
+      fs.writeFileSync(path.join(authDir, "owner.json"), JSON.stringify({ pid: process.pid }));
+      authFile = authFileOf(authDir);
+      const login = await runClasp(["-A", authFile, "-P", authDir, "login"], { cwd: authDir, stream: true });
+      keepTokens(readTokens(authFile)); // in memory from now on, for redaction and the sign-out
+      if (login.code !== 0 || !isFile(authFile)) {
+        throw new StepError("login", tail(`${login.stdout}\n${login.stderr}`) || "Sign-in did not finish.");
+      }
+      // Before anything changes: did Google grant every permission push and deploy need?
+      stage = "scopes";
+      const check = await missingScopes(mode === "new" ? NEEDED_SCOPES_NEW : NEEDED_SCOPES);
+      result.scopeCheck = check ? (check.missing.length ? "missing" : "ok") : "not-checked";
+      if (!check || !check.missing.length) break;
+      result.missingScopes = check.missing.map(shortScope);
+      result.signIns = signIn;
+      // Sign this partial grant out completely, so the next sign-in asks for every permission again.
+      await signOutAndClean();
+      if (result.revoked !== true && result.revoked !== "skipped") result.earlierRevokeUnconfirmed = true;
+      if (result.authFolderDeleted === false) result.earlierAuthFolderLeft = true;
+      delete result.revoked; // the next sign-in's own sign-out is recorded fresh
+      delete result.authFolderDeleted;
+      explainMissing(check.missing);
+      if (signIn >= MAX_SIGN_INS) {
+        throw new StepError("scopes", `Google still left out ${result.missingScopes.join(", ")} after ${MAX_SIGN_INS} sign-ins. ` +
+          "Nothing was changed.");
+      }
+      say("Press Enter to open Google's page again, or close this window to stop.");
+      if ((await waitForEnter()) === null) throw new StepError("scopes", "Stopped before signing in again. Nothing was changed.");
+      say("  Your browser opens. Pick your Google account, tick every box, and click the button to go on.");
+      stage = "login";
     }
+    if (result.signIns) say("  All permissions granted this time.");
+    delete result.missingScopes;
+    const base = ["-A", authFile, "-P", stateDir];
 
     // Pre-check the API setting so a failed create doesn't leave a stray empty Sheet.
     stage = "api-setting";

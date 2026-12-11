@@ -40,7 +40,7 @@ function ctx() {
 }
 function envFor(c, extra = {}) {
   const e = { ...process.env, PD_CLASP: FAKE, PD_STATE_DIR: c.stateDir, PD_RESULT_FILE: c.resultFile,
-    PD_SKIP_REVOKE: "1", PD_NO_BROWSER: "1", PD_SKIP_API_PREFLIGHT: "1", FAKE_CLASP_LOG: c.log,
+    PD_SKIP_REVOKE: "1", PD_NO_BROWSER: "1", PD_SKIP_API_PREFLIGHT: "1", PD_SKIP_SCOPE_CHECK: "1", FAKE_CLASP_LOG: c.log,
     FAKE_NPM_LOG: c.npmLog, PD_CLASP_CACHE: c.cache, TMPDIR: c.tmp, TEMP: c.tmp, TMP: c.tmp, ...extra };
   for (const [k, v] of Object.entries(e)) if (v === undefined) delete e[k];
   return e;
@@ -130,7 +130,7 @@ test("fresh run creates the Sheet script, pushes exactly the two files and deplo
   assert.match(r.out, /Step 8 of 8: /);
   assert.match(r.out, /Press Enter to go on, or close this window to stop\./);
   assert.match(r.out, /create a new Google Sheet called "Print Desk inbox"/);
-  assert.match(r.out, /Your browser opens\. Pick your Google account and click Allow\./);
+  assert.match(r.out, /Your browser opens\. Pick your Google account\. If Google shows boxes to tick, tick EVERY box/);
   assert.match(r.out, /type your PIN twice and click Save/);
   assert.ok(r.out.includes(d.sheetUrl), "prints the Sheet address when the browser is stubbed");
   assert.ok(!/myaccount\.google\.com/.test(r.out));
@@ -277,6 +277,142 @@ test("API pre-check: a 403 'has not enabled' answer asks before anything is crea
     assert.match(r.out, /Turn on Google Apps Script API/);
     assertNoTokens(r.out, r.err);
   });
+});
+
+// ---------- granted-permission (scope) check after sign-in ----------
+const S = (n) => `https://www.googleapis.com/auth/${n}`;
+const ALL_SCOPES = ["script.deployments", "script.projects", "script.webapp.deploy", "drive.metadata.readonly", "drive.file",
+  "service.management", "logging.read", "userinfo.email", "userinfo.profile", "cloud-platform"].map(S).join(" ");
+const PARTIAL_SCOPES = ["script.deployments", "script.webapp.deploy", "drive.file", "userinfo.email"].map(S).join(" ");
+/** One local server for tokeninfo (answers from `grants`, one per call, last one repeats) and revoke. */
+function scopeServer(grants, seen) {
+  return async (req, res) => {
+    const body = await readBody(req);
+    if (req.url.startsWith("/revoke")) { seen.revokes.push(body); res.writeHead(200); res.end("{}"); return; }
+    seen.tokeninfo.push({ url: req.url, method: req.method, body, at: seen.revokes.length });
+    const g = grants[Math.min(seen.tokeninfo.length - 1, grants.length - 1)];
+    if (g === 500) { res.writeHead(500); res.end("oops"); return; }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ azp: "x", aud: "x", scope: g, expires_in: "3599" }));
+  };
+}
+const scopeEnv = (base) => ({ PD_SKIP_SCOPE_CHECK: undefined, PD_TOKENINFO_URL: `${base}/tokeninfo`,
+  PD_SKIP_REVOKE: undefined, PD_REVOKE_URL: `${base}/revoke` });
+
+test("scope check: full grant goes straight on; the token is sent in a POST body, never in the URL", async () => {
+  const c = ctx();
+  const seen = { tokeninfo: [], revokes: [] };
+  await withServer(scopeServer([ALL_SCOPES], seen), async (base) => {
+    const r = await runInteractive(c, { env: scopeEnv(base) });
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.equal(seen.tokeninfo.length, 1);
+    assert.equal(seen.tokeninfo[0].method, "POST");
+    assert.equal(seen.tokeninfo[0].url, "/tokeninfo");
+    assert.equal(seen.tokeninfo[0].body, new URLSearchParams({ access_token: FAKE_ACCESS }).toString());
+    assert.deepEqual(calls(c).map((x) => x.cmd), ["login", "create-script", "push", "create-deployment"]);
+    const res = readJson(c.resultFile);
+    assert.equal(res.ok, true);
+    assert.equal(res.scopeCheck, "ok");
+    assert.ok(!("missingScopes" in res) && !("signIns" in res));
+    assert.equal(res.revoked, true);
+    assertNoTokens(r.out, r.err, JSON.stringify(res));
+  });
+});
+
+test("scope check: a box left unticked signs out, explains, signs in again, then updates (Dec 5 failure)", async () => {
+  const c = ctx();
+  assert.equal(run(c).code, 0); // an existing desk: this is an update run like Brian's
+  fs.rmSync(c.log);
+  const seen = { tokeninfo: [], revokes: [] };
+  await withServer(scopeServer([PARTIAL_SCOPES, ALL_SCOPES], seen), async (base) => {
+    const r = await runInteractive(c, { env: scopeEnv(base) });
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.deepEqual(calls(c).map((x) => x.cmd), ["login", "login", "push", "create-deployment"],
+      "nothing is pushed until the second sign-in holds every permission");
+    assert.equal(seen.tokeninfo[1].at, 1, "the partial grant was revoked before the second sign-in was checked");
+    assert.equal(seen.revokes.length, 2, "both sign-ins revoked");
+    assert.match(r.out, /at least one was left unticked/);
+    assert.match(r.out, /Missing: script\.projects\)/);
+    assert.match(r.out, /Nothing was changed\. This computer was signed out again\./);
+    assert.match(r.out, /make sure EVERY box on that page is ticked/);
+    assert.match(r.out, /All permissions granted this time\./);
+    const res = readJson(c.resultFile);
+    assert.equal(res.ok, true);
+    assert.equal(res.mode, "update");
+    assert.equal(res.scopeCheck, "ok");
+    assert.equal(res.signIns, 1);
+    assert.equal(res.revoked, true);
+    assert.equal(res.authFolderDeleted, true);
+    assert.ok(!("earlierRevokeUnconfirmed" in res));
+    assert.deepEqual(fs.readdirSync(c.tmp), []);
+    assertNoTokens(r.out, r.err, JSON.stringify(res));
+  });
+});
+
+test("scope check: three partial grants stop before any change, signed out, with a clear result", async () => {
+  const c = ctx();
+  const seen = { tokeninfo: [], revokes: [] };
+  await withServer(scopeServer([PARTIAL_SCOPES], seen), async (base) => {
+    const r = await runInteractive(c, { env: scopeEnv(base) });
+    assert.equal(r.code, 1, r.out + r.err);
+    assert.deepEqual(calls(c).map((x) => x.cmd), ["login", "login", "login"]);
+    assert.equal(seen.revokes.length, 3);
+    const res = readJson(c.resultFile);
+    assert.equal(res.ok, false);
+    assert.equal(res.step, "scopes");
+    assert.deepEqual(res.missingScopes, ["script.projects"]);
+    assert.match(res.error, /after 3 sign-ins\. Nothing was changed\./);
+    assert.ok(!fs.existsSync(path.join(c.stateDir, ".clasp.json")));
+    assert.deepEqual(fs.readdirSync(c.tmp), []);
+    assertNoTokens(r.out, r.err, JSON.stringify(res));
+  });
+});
+
+test("scope check: a new desk also needs drive.file", async () => {
+  const c = ctx();
+  const seen = { tokeninfo: [], revokes: [] };
+  const noDrive = ALL_SCOPES.split(" ").filter((x) => x !== S("drive.file")).join(" ");
+  await withServer(scopeServer([noDrive, ALL_SCOPES], seen), async (base) => {
+    const r = await runInteractive(c, { env: scopeEnv(base) });
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.match(r.out, /Missing: drive\.file\)/);
+    assert.deepEqual(calls(c).map((x) => x.cmd), ["login", "login", "create-script", "push", "create-deployment"]);
+  });
+});
+
+test("scope check: closing the window at the re-sign-in prompt stops with nothing changed", async () => {
+  const c = ctx();
+  const seen = { tokeninfo: [], revokes: [] };
+  await withServer(scopeServer([PARTIAL_SCOPES], seen), async (base) => {
+    const r = await runInteractive(c, { env: scopeEnv(base), enters: 1,
+      onOut: (out, child) => { if (/open Google's page again/.test(out)) child.stdin.end(); } });
+    assert.equal(r.code, 1, r.out + r.err);
+    assert.deepEqual(calls(c).map((x) => x.cmd), ["login"]);
+    const res = readJson(c.resultFile);
+    assert.equal(res.step, "scopes");
+    assert.match(res.error, /Stopped before signing in again/);
+    assert.equal(seen.revokes.length, 1);
+  });
+});
+
+test("scope check: if Google's answer can't be read, the run goes on as before", async () => {
+  const c = ctx();
+  const seen = { tokeninfo: [], revokes: [] };
+  await withServer(scopeServer([500], seen), async (base) => {
+    const r = await runInteractive(c, { env: scopeEnv(base) });
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.equal(readJson(c.resultFile).scopeCheck, "not-checked");
+    assert.deepEqual(calls(c).map((x) => x.cmd), ["login", "create-script", "push", "create-deployment"]);
+  });
+});
+
+test("a push refused for missing scopes says to tick every box", () => {
+  const c = ctx();
+  const r = run(c, { env: { FAKE_FAIL_AT: "push", FAKE_FAIL_MSG: "GaxiosError: Request had insufficient authentication scopes." } });
+  assert.equal(r.code, 1);
+  const res = readJson(c.resultFile);
+  assert.equal(res.step, "push");
+  assert.match(res.error, /a box left unticked .*tick every box/s);
 });
 
 test("clasp failure writes ok:false with the step, exits 1, redacts tokens and removes the temp auth folder", () => {
