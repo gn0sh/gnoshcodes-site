@@ -431,6 +431,22 @@ test("scope check: an unconfirmed sign-out between tries isn't called 'signed ou
   });
 });
 
+test("scope check: three partial grants whose sign-outs all fail tell Brian to remove clasp", async () => {
+  const c = ctx();
+  const seen = { tokeninfo: [], revokes: [] };
+  await withServer(async (req, res) => {
+    if (req.url.startsWith("/revoke")) { await readBody(req); res.writeHead(400); res.end("{}"); return; }
+    return scopeServer([PARTIAL_SCOPES], seen)(req, res);
+  }, async (base) => {
+    const r = await runInteractive(c, { env: scopeEnv(base) });
+    assert.equal(r.code, 1, r.out + r.err);
+    assert.equal((r.out.match(/remove clasp at https:\/\/myaccount\.google\.com\/permissions/g) || []).length, 1);
+    const res = readJson(c.resultFile);
+    assert.equal(res.earlierRevokeUnconfirmed, true);
+    assertNoTokens(r.out, r.err, JSON.stringify(res));
+  });
+});
+
 test("scope check: Ctrl+C at the re-sign-in prompt stops cleanly with no temp sign-in left", { skip: process.platform === "win32" }, async () => {
   const c = ctx();
   const seen = { tokeninfo: [], revokes: [] };

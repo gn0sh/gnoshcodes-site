@@ -403,6 +403,13 @@ async function revokeTokens(tokens, totalMs) {
   }
   return false;
 }
+/**
+ * A partial grant signed out quietly between sign-ins is covered by the final revoke (it ends clasp's whole grant on
+ * the account). If the run ends without a confirmed final revoke, say so plainly once.
+ */
+function warnIfEarlierGrantLive() {
+  if (result.earlierRevokeUnconfirmed && result.revoked !== true && result.revoked !== "skipped") warnSignOut();
+}
 function warnSignOut(extra = "") {
   if (signOutWarned) return;
   signOutWarned = true;
@@ -420,7 +427,7 @@ async function signOutAndClean({ totalMs = 10000, fast = false, quiet = false } 
     keepTokens(readTokens(authFileOf(dir)));
     try { fs.rmSync(dir, fast ? RM_FAST : RM_OPTS); } catch { /* checked below */ }
     result.authFolderDeleted = !fs.existsSync(dir);
-    if (!result.authFolderDeleted && !quiet) warnSignOut(` and delete the folder ${dir}`);
+    if (!result.authFolderDeleted) warnSignOut(` and delete the folder ${dir}`);
   }
   if (!liveTokens.length) {
     if (!("revoked" in result)) result.revoked = null;
@@ -493,6 +500,7 @@ function onSignal() {
     try {
       await signOutAndClean({ fast: true, totalMs: Math.max(200, ABORT_DEADLINE_MS - 500 - (Date.now() - t0)) });
     } catch { /* best effort */ }
+    warnIfEarlierGrantLive();
     result.interrupted = true;
     if (result.execUrl) {
       result.ok = true; // the web app is deployed; only the tidy-up was cut short
@@ -556,8 +564,8 @@ async function claspWithApiRetry(stepName, args, opts) {
       continue;
     }
     if (SCOPES_RE.test(text)) {
-      throw new StepError(stepName, "Google refused because the sign-in is missing a permission (a box left unticked on " +
-        "Google's sign-in page). Run this again and tick every box. " + tail(text, 4));
+      throw new StepError(stepName, "Google refused because the sign-in is missing a permission (most likely a box " +
+        "left unticked on Google's page). Run this again and tick every box. " + tail(text, 4));
     }
     throw new StepError(stepName, tail(text) || `clasp exited with code ${r.code}`);
   }
@@ -807,7 +815,7 @@ async function main() {
     stage = "finish";
     step("Signing this computer out of Google and finishing");
     await signOutAndClean();
-    if (result.revoked !== false && result.authFolderDeleted) say("  Signed out; the temporary sign-in file is deleted.");
+    if (result.revoked !== false && result.authFolderDeleted && !result.earlierAuthFolderLeft) say("  Signed out; the temporary sign-in file is deleted.");
     const prev = existing.deployment;
     const scopesChanged = mode === "update" && (!Array.isArray(prev.oauthScopes) ||
       JSON.stringify([...prev.oauthScopes].sort()) !== JSON.stringify(payload.oauthScopes));
@@ -843,6 +851,7 @@ async function main() {
   } finally {
     if (!aborting) {
       try { await signOutAndClean(); } catch { /* reported inside */ }
+      warnIfEarlierGrantLive();
       writeResult();
     }
     if (rl) rl.close();
