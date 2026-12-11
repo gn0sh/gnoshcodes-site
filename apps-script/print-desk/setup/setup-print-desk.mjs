@@ -408,7 +408,21 @@ async function revokeTokens(tokens, totalMs) {
  * the account). If the run ends without a confirmed final revoke, say so plainly once.
  */
 function warnIfEarlierGrantLive() {
-  if (result.earlierRevokeUnconfirmed && result.revoked !== true && result.revoked !== "skipped") warnSignOut();
+  if (result.earlierRevokeUnconfirmed) warnSignOut();
+}
+// Tokens of earlier (partial) sign-ins whose quiet revoke wasn't confirmed. Every later non-quiet sign-out retries
+// each one on its own (another Google account may have been picked), and Brian is told if any stays unconfirmed.
+let pendingEarlier = [];
+async function retryEarlier(totalMs) {
+  if (!pendingEarlier.length) return;
+  const list = [...pendingEarlier];
+  const refresh = list.filter(isRefresh);
+  const targets = refresh.length ? refresh : list;
+  const failed = [];
+  for (const t of targets) if ((await revokeTokens([t], Math.max(200, Math.floor(totalMs / targets.length)))) !== true) failed.push(t);
+  pendingEarlier = pendingEarlier.filter((t) => !list.includes(t) || failed.includes(t));
+  if (env.PD_SKIP_REVOKE === "1") pendingEarlier = [];
+  if (!pendingEarlier.length) delete result.earlierRevokeUnconfirmed;
 }
 function warnSignOut(extra = "") {
   if (signOutWarned) return;
@@ -429,6 +443,7 @@ async function signOutAndClean({ totalMs = 10000, fast = false, quiet = false } 
     result.authFolderDeleted = !fs.existsSync(dir);
     if (!result.authFolderDeleted) warnSignOut(` and delete the folder ${dir}`);
   }
+  if (!quiet) await retryEarlier(fast ? Math.min(totalMs, 1000) : totalMs);
   if (!liveTokens.length) {
     if (!("revoked" in result)) result.revoked = null;
     return;
@@ -438,6 +453,7 @@ async function signOutAndClean({ totalMs = 10000, fast = false, quiet = false } 
   const r = await revokeTokens(tokens, totalMs);
   // One finished attempt per token (an interrupt meanwhile still retries them: they stay listed until here).
   liveTokens = liveTokens.filter((t) => !tokens.includes(t));
+  if (quiet && r === false) for (const t of tokens) if (!pendingEarlier.includes(t)) pendingEarlier.push(t);
   if (r === true || r === "skipped") {
     if (result.revoked !== true) result.revoked = r;
   } else if (result.revoked !== true && !quiet) {
@@ -720,8 +736,10 @@ async function main() {
       const signedOut = result.revoked === true && result.authFolderDeleted !== false;
       if (result.revoked !== true && result.revoked !== "skipped") result.earlierRevokeUnconfirmed = true;
       if (result.authFolderDeleted === false) result.earlierAuthFolderLeft = true;
-      delete result.revoked; // the next sign-in's own sign-out is recorded fresh
-      delete result.authFolderDeleted;
+      if (!aborting) {
+        delete result.revoked; // the next sign-in's own sign-out is recorded fresh
+        delete result.authFolderDeleted;
+      }
       explainMissing(check.missing, signedOut);
       if (signIn >= MAX_SIGN_INS) {
         throw new StepError("scopes", `Google still left out ${result.missingScopes.join(", ")} after ${MAX_SIGN_INS} sign-ins. ` +

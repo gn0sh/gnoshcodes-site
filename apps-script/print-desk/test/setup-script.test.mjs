@@ -426,7 +426,7 @@ test("scope check: an unconfirmed sign-out between tries isn't called 'signed ou
     assert.doesNotMatch(r.out, /signed out again/);
     assert.doesNotMatch(r.out, /myaccount\.google\.com/);
     const res = readJson(c.resultFile);
-    assert.equal(res.earlierRevokeUnconfirmed, true);
+    assert.ok(!("earlierRevokeUnconfirmed" in res), "the earlier grant was revoked on retry at the end");
     assert.equal(res.revoked, true);
   });
 });
@@ -444,6 +444,43 @@ test("scope check: three partial grants whose sign-outs all fail tell Brian to r
     const res = readJson(c.resultFile);
     assert.equal(res.earlierRevokeUnconfirmed, true);
     assertNoTokens(r.out, r.err, JSON.stringify(res));
+  });
+});
+
+test("scope check: an earlier grant whose revoke failed is retried on its own at the end (distinct tokens)", async () => {
+  const c = ctx();
+  const seen = { tokeninfo: [], revokes: [] };
+  const inner = scopeServer([PARTIAL_SCOPES, ALL_SCOPES], seen);
+  await withServer(async (req, res) => {
+    if (req.url.startsWith("/revoke") && seen.tokeninfo.length < 2) { await readBody(req); res.writeHead(400); res.end("{}"); return; }
+    return inner(req, res);
+  }, async (base) => {
+    const r = await runInteractive(c, { env: { ...scopeEnv(base), FAKE_VARY_TOKENS: "1" } });
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.equal(seen.tokeninfo[1].body, new URLSearchParams({ access_token: `${FAKE_ACCESS}-2` }).toString());
+    const tok = (b) => new URLSearchParams(b).get("token");
+    assert.ok(seen.revokes.map(tok).includes(FAKE_REFRESH), "first grant retried");
+    assert.ok(seen.revokes.map(tok).includes(`${FAKE_REFRESH}-2`), "second grant revoked");
+    const res = readJson(c.resultFile);
+    assert.ok(!("earlierRevokeUnconfirmed" in res));
+    assert.doesNotMatch(r.out, /myaccount\.google\.com/);
+    assertNoTokens(r.out, r.err, JSON.stringify(res));
+  });
+});
+
+test("scope check: Ctrl+C after an unconfirmed earlier sign-out tells Brian to remove clasp", { skip: process.platform === "win32" }, async () => {
+  const c = ctx();
+  const seen = { tokeninfo: [], revokes: [] };
+  await withServer(async (req, res) => {
+    if (req.url.startsWith("/revoke")) { await readBody(req); res.writeHead(400); res.end("{}"); return; }
+    return scopeServer([PARTIAL_SCOPES], seen)(req, res);
+  }, async (base) => {
+    let sent = false;
+    const r = await runInteractive(c, { env: scopeEnv(base), enters: 1,
+      onOut: (out, child) => { if (!sent && /open Google's page again, or close/.test(out)) { sent = true; child.kill("SIGINT"); } } });
+    assert.equal(r.code, 130, r.out + r.err);
+    assert.match(r.out, /remove clasp at https:\/\/myaccount\.google\.com\/permissions/);
+    assert.equal(readJson(c.resultFile).earlierRevokeUnconfirmed, true);
   });
 });
 
