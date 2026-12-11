@@ -331,16 +331,17 @@ test("scope check: a box left unticked signs out, explains, signs in again, then
       "nothing is pushed until the second sign-in holds every permission");
     assert.equal(seen.tokeninfo[1].at, 1, "the partial grant was revoked before the second sign-in was checked");
     assert.equal(seen.revokes.length, 2, "both sign-ins revoked");
-    assert.match(r.out, /at least one was left unticked/);
+    assert.match(r.out, /Most likely a box was left unticked/);
     assert.match(r.out, /Missing: script\.projects\)/);
     assert.match(r.out, /Nothing was changed\. This computer was signed out again\./);
-    assert.match(r.out, /make sure EVERY box on that page is ticked/);
+    assert.match(r.out, /make sure EVERY box on that page is\n\s*ticked/);
     assert.match(r.out, /All permissions granted this time\./);
     const res = readJson(c.resultFile);
     assert.equal(res.ok, true);
     assert.equal(res.mode, "update");
     assert.equal(res.scopeCheck, "ok");
-    assert.equal(res.signIns, 1);
+    assert.equal(res.signIns, 2);
+    assert.ok(!("missingScopes" in res));
     assert.equal(res.revoked, true);
     assert.equal(res.authFolderDeleted, true);
     assert.ok(!("earlierRevokeUnconfirmed" in res));
@@ -362,6 +363,8 @@ test("scope check: three partial grants stop before any change, signed out, with
     assert.equal(res.step, "scopes");
     assert.deepEqual(res.missingScopes, ["script.projects"]);
     assert.match(res.error, /after 3 sign-ins\. Nothing was changed\./);
+    assert.equal(res.signIns, 3);
+    assert.equal((r.out.match(/Next: your browser opens/g) || []).length, 2, "no 'next' promise after the last try");
     assert.ok(!fs.existsSync(path.join(c.stateDir, ".clasp.json")));
     assert.deepEqual(fs.readdirSync(c.tmp), []);
     assertNoTokens(r.out, r.err, JSON.stringify(res));
@@ -392,6 +395,56 @@ test("scope check: closing the window at the re-sign-in prompt stops with nothin
     assert.equal(res.step, "scopes");
     assert.match(res.error, /Stopped before signing in again/);
     assert.equal(seen.revokes.length, 1);
+  });
+});
+
+test("scope check: a re-check that can't be read doesn't claim all permissions were granted", async () => {
+  const c = ctx();
+  const seen = { tokeninfo: [], revokes: [] };
+  await withServer(scopeServer([PARTIAL_SCOPES, 500], seen), async (base) => {
+    const r = await runInteractive(c, { env: scopeEnv(base) });
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.doesNotMatch(r.out, /All permissions granted/);
+    const res = readJson(c.resultFile);
+    assert.equal(res.scopeCheck, "not-checked");
+    assert.equal(res.signIns, 2);
+    assert.deepEqual(res.missingScopes, ["script.projects"]);
+  });
+});
+
+test("scope check: an unconfirmed sign-out between tries isn't called 'signed out' and needs no manual step", async () => {
+  const c = ctx();
+  const seen = { tokeninfo: [], revokes: [] };
+  const inner = scopeServer([PARTIAL_SCOPES, ALL_SCOPES], seen);
+  await withServer(async (req, res) => {
+    // Every revoke of the first (partial) sign-in fails; the final one succeeds.
+    if (req.url.startsWith("/revoke") && seen.tokeninfo.length < 2) { await readBody(req); res.writeHead(400); res.end("{}"); return; }
+    return inner(req, res);
+  }, async (base) => {
+    const r = await runInteractive(c, { env: scopeEnv(base) });
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.doesNotMatch(r.out, /signed out again/);
+    assert.doesNotMatch(r.out, /myaccount\.google\.com/);
+    const res = readJson(c.resultFile);
+    assert.equal(res.earlierRevokeUnconfirmed, true);
+    assert.equal(res.revoked, true);
+  });
+});
+
+test("scope check: Ctrl+C at the re-sign-in prompt stops cleanly with no temp sign-in left", { skip: process.platform === "win32" }, async () => {
+  const c = ctx();
+  const seen = { tokeninfo: [], revokes: [] };
+  await withServer(scopeServer([PARTIAL_SCOPES], seen), async (base) => {
+    let sent = false;
+    const r = await runInteractive(c, { env: scopeEnv(base), enters: 1,
+      onOut: (out, child) => { if (!sent && /open Google's page again, or close/.test(out)) { sent = true; child.kill("SIGINT"); } } });
+    assert.equal(r.code, 130, r.out + r.err);
+    assert.deepEqual(calls(c).map((x) => x.cmd), ["login"]);
+    const res = readJson(c.resultFile);
+    assert.equal(res.ok, false);
+    assert.equal(res.interrupted, true);
+    assert.deepEqual(fs.readdirSync(c.tmp).filter((d) => d.startsWith("print-desk-auth-")), []);
+    assertNoTokens(r.out, r.err, JSON.stringify(res));
   });
 });
 

@@ -396,6 +396,7 @@ async function revokeTokens(tokens, totalMs) {
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ token }).toString(),
         signal,
+        redirect: "error", // never forward the token to another host
       });
       if (res.ok) return true;
     } catch { /* next token, or out of time */ }
@@ -412,14 +413,14 @@ function warnSignOut(extra = "") {
  * (false while the revoke is in flight, so an interrupt mid-revoke reports "not confirmed") and
  * result.authFolderDeleted. Safe to run twice at once (finish + interrupt): a confirmed revoke is never downgraded.
  */
-async function signOutAndClean({ totalMs = 10000, fast = false } = {}) {
+async function signOutAndClean({ totalMs = 10000, fast = false, quiet = false } = {}) {
   if (authDir) {
     const dir = authDir;
     authDir = null;
     keepTokens(readTokens(authFileOf(dir)));
     try { fs.rmSync(dir, fast ? RM_FAST : RM_OPTS); } catch { /* checked below */ }
     result.authFolderDeleted = !fs.existsSync(dir);
-    if (!result.authFolderDeleted) warnSignOut(` and delete the folder ${dir}`);
+    if (!result.authFolderDeleted && !quiet) warnSignOut(` and delete the folder ${dir}`);
   }
   if (!liveTokens.length) {
     if (!("revoked" in result)) result.revoked = null;
@@ -432,7 +433,7 @@ async function signOutAndClean({ totalMs = 10000, fast = false } = {}) {
   liveTokens = liveTokens.filter((t) => !tokens.includes(t));
   if (r === true || r === "skipped") {
     if (result.revoked !== true) result.revoked = r;
-  } else if (result.revoked !== true) {
+  } else if (result.revoked !== true && !quiet) {
     warnSignOut();
   }
 }
@@ -520,6 +521,7 @@ async function apiSettingIsOff() {
     const res = await fetch(`${scriptApiBase()}/v1/projects/print-desk-api-check`, {
       headers: { Authorization: `Bearer ${access}` },
       signal: AbortSignal.timeout(15000),
+      redirect: "error", // never forward the token to another host
     });
     const body = await res.text();
     return res.status === 403 && API_OFF_RE.test(body);
@@ -578,6 +580,7 @@ async function missingScopes(needed) {
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ access_token: access }).toString(),
       signal: AbortSignal.timeout(15000),
+      redirect: "error", // never forward the token to another host
     });
     if (!res.ok) return null;
     const info = await res.json();
@@ -589,14 +592,11 @@ async function missingScopes(needed) {
   }
 }
 const shortScope = (s) => s.startsWith(SCOPE) ? s.slice(SCOPE.length) : s;
-function explainMissing(missing) {
+function explainMissing(missing, signedOut) {
   say("",
-    "Google gave only part of the access this needs. Its sign-in page has a checkbox next to each permission,",
-    "and at least one was left unticked.",
+    "Google gave only part of the access this needs. Most likely a box was left unticked on Google's page.",
     `  (Missing: ${missing.map(shortScope).join(", ")})`,
-    "Nothing was changed. This computer was signed out again.",
-    "Next: your browser opens Google's page again. Pick your account, make sure EVERY box on that page is ticked,",
-    "then click the button at the bottom to go on.");
+    signedOut ? "Nothing was changed. This computer was signed out again." : "Nothing was changed.");
 }
 
 // ---------- main ----------
@@ -699,27 +699,35 @@ async function main() {
       stage = "scopes";
       const check = await missingScopes(mode === "new" ? NEEDED_SCOPES_NEW : NEEDED_SCOPES);
       result.scopeCheck = check ? (check.missing.length ? "missing" : "ok") : "not-checked";
-      if (!check || !check.missing.length) break;
+      if (!check || !check.missing.length) {
+        if (signIn > 1) result.signIns = signIn; // total sign-ins this run
+        break;
+      }
       result.missingScopes = check.missing.map(shortScope);
       result.signIns = signIn;
-      // Sign this partial grant out completely, so the next sign-in asks for every permission again.
-      await signOutAndClean();
+      // Sign this partial grant out completely, so the next sign-in asks for every permission again (clasp doesn't
+      // send prompt=consent, so without the revoke Google would only re-ask for what's missing). Quiet: the final
+      // sign-out revokes clasp's whole grant on the account, which also covers this one.
+      await signOutAndClean({ quiet: true });
+      const signedOut = result.revoked === true && result.authFolderDeleted !== false;
       if (result.revoked !== true && result.revoked !== "skipped") result.earlierRevokeUnconfirmed = true;
       if (result.authFolderDeleted === false) result.earlierAuthFolderLeft = true;
       delete result.revoked; // the next sign-in's own sign-out is recorded fresh
       delete result.authFolderDeleted;
-      explainMissing(check.missing);
+      explainMissing(check.missing, signedOut);
       if (signIn >= MAX_SIGN_INS) {
         throw new StepError("scopes", `Google still left out ${result.missingScopes.join(", ")} after ${MAX_SIGN_INS} sign-ins. ` +
           "Nothing was changed.");
       }
-      say("Press Enter to open Google's page again, or close this window to stop.");
+      say("Next: your browser opens Google's page again. Pick your account and make sure EVERY box on that page is",
+        "ticked, then click the button to go on.",
+        "Press Enter to open Google's page again, or close this window to stop.");
       if ((await waitForEnter()) === null) throw new StepError("scopes", "Stopped before signing in again. Nothing was changed.");
       say("  Your browser opens. Pick your Google account, tick every box, and click the button to go on.");
       stage = "login";
     }
-    if (result.signIns) say("  All permissions granted this time.");
-    delete result.missingScopes;
+    if (result.signIns && result.scopeCheck === "ok") say("  All permissions granted this time.");
+    if (result.scopeCheck === "ok") delete result.missingScopes;
     const base = ["-A", authFile, "-P", stateDir];
 
     // Pre-check the API setting so a failed create doesn't leave a stray empty Sheet.
