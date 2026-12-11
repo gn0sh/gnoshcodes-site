@@ -33,9 +33,16 @@ again and clicks **Close** on the PIN window.
   `print-desk-auth-*` folder a crashed run left behind is deleted and revoked at the next start (`--check` only
   reports it). An interrupt after a good deploy keeps `ok: true`. Revoking ends clasp's grant on the whole Google
   account.
+- Permission check (added after the Dec 5 2026 run failed at push with "Request had insufficient authentication
+  scopes"): right after sign-in, the script POSTs the access token to Google's tokeninfo endpoint and checks the
+  granted scopes for `script.projects`, `script.deployments` and `script.webapp.deploy` (plus `drive.file` for a new
+  desk). If any is missing (a box left unticked on Google's consent page), it signs out and revokes that partial
+  grant, tells Brian to tick every box, and signs in again, at most 3 sign-ins, before anything is changed. The
+  result file records `scopeCheck` (`ok`, `missing`, `not-checked`), `signIns` and `missingScopes`. If tokeninfo
+  can't be read, the run goes on as before (`not-checked`).
 - An update keeps the deployment id (`create-deployment -i`), so the `/exec` address stays the same.
 - The .cmd works from `%TEMP%` with `NoDefaultCurrentDirectoryInExePath=1`, so a stray `node.exe` in the download
   folder is never run.
 - Test/dev overrides (`PD_CLASP`, `PD_CLASP_CACHE`, `PD_NPM_CLI`, `PD_STATE_DIR`, `PD_RESULT_FILE`,
-  `PD_SKIP_REVOKE`, `PD_NO_BROWSER`, `PD_SKIP_API_PREFLIGHT`, `PD_SCRIPT_API_BASE`, `PD_REVOKE_URL`) are listed at
+  `PD_SKIP_REVOKE`, `PD_NO_BROWSER`, `PD_SKIP_API_PREFLIGHT`, `PD_SKIP_SCOPE_CHECK`, `PD_SCRIPT_API_BASE`, `PD_REVOKE_URL`, `PD_TOKENINFO_URL`) are listed at
   the top of `setup-print-desk.mjs`.

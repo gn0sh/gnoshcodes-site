@@ -2,6 +2,8 @@
 // A stand-in for clasp 3.4.1, used by test/setup-script.test.mjs through PD_CLASP (and installed by fake-npm.mjs).
 // It records each call to the JSON-lines log in FAKE_CLASP_LOG and answers like clasp does with --json.
 //   FAKE_FAIL_AT=<command>   that command fails (exit 1) with an error that contains the fake tokens
+//   FAKE_FAIL_MSG=<text>     with FAKE_FAIL_AT: fail with this text instead
+//   FAKE_VARY_TOKENS=1       each login writes its own tokens (suffix -2, -3, ...)
 //   FAKE_HANG_AT=<command>   that command never finishes (for the interrupt test)
 //   FAKE_API_OFF_FILE=<file> holds a number N: the next N create-script calls fail with Google's API-off error
 // Like real clasp 3.4.1, push refuses a project path that isn't its own real path (symlinked folders).
@@ -54,6 +56,7 @@ if (isMain) {
   } else {
     if (cmd === "push" && realpathMismatch) fail(`Security Error: srcDir "src" escapes project root.\n  Project root: ${proj}`);
     if (process.env.FAKE_FAIL_AT === cmd) {
+      if (process.env.FAKE_FAIL_MSG) fail(process.env.FAKE_FAIL_MSG);
       fail(`GaxiosError: request failed. Authorization: Bearer ${FAKE_ACCESS} refresh_token=${FAKE_REFRESH} raw ${FAKE_ACCESS}`);
     }
     if (cmd !== "login" && cmd !== "--version" && !entry.authExists) fail("Error: not logged in");
@@ -61,13 +64,19 @@ if (isMain) {
       case "--version":
         console.log("3.4.1");
         break;
-      case "login":
+      case "login": {
+        // FAKE_VARY_TOKENS=1: each login gets its own tokens (suffix -2, -3, ... from the second login on).
+        const n = fs.readFileSync(process.env.FAKE_CLASP_LOG, "utf8").split("\n").filter((l) => l.includes('"cmd":"login"')).length;
+        const sfx = process.env.FAKE_VARY_TOKENS === "1" && n > 1 ? `-${n}` : "";
+        const access = FAKE_ACCESS + sfx;
+        const refresh = FAKE_REFRESH + sfx;
         fs.writeFileSync(auth, JSON.stringify({ tokens: { default: {
-          type: "authorized_user", client_id: "fake-client", access_token: FAKE_ACCESS, refresh_token: FAKE_REFRESH } } }));
-        console.log(`debug: got ${FAKE_ACCESS}`);
-        console.error(`debug: refresh ${FAKE_REFRESH}`);
+          type: "authorized_user", client_id: "fake-client", access_token: access, refresh_token: refresh } } }));
+        console.log(`debug: got ${access}`);
+        console.error(`debug: refresh ${refresh}`);
         console.log("You are logged in as test@example.com.");
         break;
+      }
       case "create-script": {
         if (takeOne(process.env.FAKE_API_OFF_FILE)) {
           fail("User has not enabled the Apps Script API. Enable it by visiting https://script.google.com/home/usersettings then retry.");

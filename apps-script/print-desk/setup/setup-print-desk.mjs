@@ -22,7 +22,8 @@
 //   PD_SKIP_REVOKE=1       don't revoke the clasp token at the end (the temp folder is still deleted)
 //   PD_NO_BROWSER=1        print web addresses instead of opening them
 //   PD_SKIP_API_PREFLIGHT=1  skip the "is the Apps Script API setting on?" pre-check
-//   PD_SCRIPT_API_BASE, PD_REVOKE_URL   test endpoints; only http://127.0.0.1:<port> is accepted
+//   PD_SKIP_SCOPE_CHECK=1  skip the "did Google grant every permission?" check after sign-in
+//   PD_SCRIPT_API_BASE, PD_REVOKE_URL, PD_TOKENINFO_URL   test endpoints; only http://127.0.0.1:<port> is accepted
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -38,6 +39,15 @@ const DEPLOY_DESC = "Print Desk";
 const USER_SETTINGS_URL = "https://script.google.com/home/usersettings";
 const PERMISSIONS_URL = "https://myaccount.google.com/permissions";
 const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
+const TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo";
+// What push and deploy need from the sign-in (create-script also needs drive.file). Google's consent page can show a
+// checkbox per permission; a box left unticked leaves the token without that scope, and clasp then fails mid-run with
+// "Request had insufficient authentication scopes" (Dec 5 2026 run). So the run checks the grant before changing anything.
+const SCOPE = "https://www.googleapis.com/auth/";
+const NEEDED_SCOPES = [`${SCOPE}script.projects`, `${SCOPE}script.deployments`, `${SCOPE}script.webapp.deploy`];
+const NEEDED_SCOPES_NEW = [...NEEDED_SCOPES, `${SCOPE}drive.file`];
+const MAX_SIGN_INS = 3; // the first sign-in plus two tries after a partial grant
+const SCOPES_RE = /insufficient authentication scopes/i;
 const API_OFF_RE = /has not enabled the Apps Script API/i;
 const MAX_API_PROMPTS = 3;
 const ID_RE = /^[A-Za-z0-9_-]{10,200}$/;
@@ -386,11 +396,56 @@ async function revokeTokens(tokens, totalMs) {
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ token }).toString(),
         signal,
+        redirect: "error", // never forward the token to another host
       });
       if (res.ok) return true;
     } catch { /* next token, or out of time */ }
   }
   return false;
+}
+/**
+ * A partial grant signed out quietly between sign-ins is covered by the final revoke (it ends clasp's whole grant on
+ * the account). If the run ends without a confirmed final revoke, say so plainly once.
+ */
+function warnIfEarlierGrantLive() {
+  if (result.earlierRevokeUnconfirmed) warnSignOut();
+}
+// Tokens of earlier (partial) sign-ins whose quiet revoke wasn't confirmed. Every later non-quiet sign-out retries
+// each one on its own (another Google account may have been picked), and Brian is told if any stays unconfirmed.
+let pendingEarlier = [];
+/**
+ * One revoke for an earlier grant. Google answers 400 "invalid_token" for a token that is already revoked (for example
+ * by the later sign-in's revoke, which ends the same grant): that token can't be used any more, so it counts as done.
+ */
+async function revokeEarlierOne(token, ms) {
+  try {
+    const res = await fetch(revokeUrl(), {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token }).toString(),
+      signal: AbortSignal.timeout(ms),
+      redirect: "error", // never forward the token to another host
+    });
+    if (res.ok) return true;
+    if (res.status === 400) { try { return (await res.json())?.error === "invalid_token"; } catch { return false; } }
+    return false;
+  } catch {
+    return false;
+  }
+}
+async function retryEarlier(totalMs) {
+  if (!pendingEarlier.length || env.PD_SKIP_REVOKE === "1") { pendingEarlier = []; delete result.earlierRevokeUnconfirmed; return; }
+  const list = [...pendingEarlier];
+  const refresh = list.filter(isRefresh);
+  const targets = refresh.length ? refresh : list;
+  const failed = [];
+  const deadline = Date.now() + totalMs;
+  for (const t of targets) {
+    const left = deadline - Date.now();
+    if (left < 100 || !(await revokeEarlierOne(t, left))) failed.push(t);
+  }
+  pendingEarlier = pendingEarlier.filter((t) => !list.includes(t) || failed.includes(t));
+  if (!pendingEarlier.length) delete result.earlierRevokeUnconfirmed;
 }
 function warnSignOut(extra = "") {
   if (signOutWarned) return;
@@ -402,7 +457,15 @@ function warnSignOut(extra = "") {
  * (false while the revoke is in flight, so an interrupt mid-revoke reports "not confirmed") and
  * result.authFolderDeleted. Safe to run twice at once (finish + interrupt): a confirmed revoke is never downgraded.
  */
-async function signOutAndClean({ totalMs = 10000, fast = false } = {}) {
+let earlierRetryDone = false; // the finish stage's sign-out already retried earlier grants
+async function signOutAndClean({ totalMs = 10000, fast = false, quiet = false, retry = true } = {}) {
+  const deadline = Date.now() + totalMs;
+  // The current sign-in first, then earlier ones with the time left (one shared deadline, so Ctrl+C finishes in time).
+  try { await signOutCurrent(deadline, fast, quiet); } finally {
+    if (!quiet && retry) await retryEarlier(Math.max(0, deadline - Date.now()));
+  }
+}
+async function signOutCurrent(deadline, fast, quiet) {
   if (authDir) {
     const dir = authDir;
     authDir = null;
@@ -417,12 +480,13 @@ async function signOutAndClean({ totalMs = 10000, fast = false } = {}) {
   }
   const tokens = [...liveTokens];
   if (result.revoked !== true) result.revoked = env.PD_SKIP_REVOKE === "1" ? "skipped" : false;
-  const r = await revokeTokens(tokens, totalMs);
+  const r = await revokeTokens(tokens, Math.max(100, deadline - Date.now()));
   // One finished attempt per token (an interrupt meanwhile still retries them: they stay listed until here).
   liveTokens = liveTokens.filter((t) => !tokens.includes(t));
+  if (quiet && r === false) for (const t of tokens) if (!pendingEarlier.includes(t)) pendingEarlier.push(t);
   if (r === true || r === "skipped") {
     if (result.revoked !== true) result.revoked = r;
-  } else if (result.revoked !== true) {
+  } else if (result.revoked !== true && !quiet) {
     warnSignOut();
   }
 }
@@ -478,10 +542,7 @@ function onSignal() {
   const t0 = Date.now();
   try { if (currentChild) currentChild.kill(); } catch { /* already gone */ }
   setTimeout(() => process.exit(130), ABORT_DEADLINE_MS);
-  (async () => {
-    try {
-      await signOutAndClean({ fast: true, totalMs: Math.max(200, ABORT_DEADLINE_MS - 500 - (Date.now() - t0)) });
-    } catch { /* best effort */ }
+  const record = () => {
     result.interrupted = true;
     if (result.execUrl) {
       result.ok = true; // the web app is deployed; only the tidy-up was cut short
@@ -491,6 +552,14 @@ function onSignal() {
       result.error = "The setup window was closed or stopped before it finished.";
     }
     writeResult();
+  };
+  (async () => {
+    record(); // first, so a hard exit at the deadline still leaves a result file
+    try {
+      await signOutAndClean({ fast: true, totalMs: Math.max(200, ABORT_DEADLINE_MS - 500 - (Date.now() - t0)) });
+    } catch { /* best effort */ }
+    warnIfEarlierGrantLive();
+    record();
     process.exit(130);
   })();
 }
@@ -510,6 +579,7 @@ async function apiSettingIsOff() {
     const res = await fetch(`${scriptApiBase()}/v1/projects/print-desk-api-check`, {
       headers: { Authorization: `Bearer ${access}` },
       signal: AbortSignal.timeout(15000),
+      redirect: "error", // never forward the token to another host
     });
     const body = await res.text();
     return res.status === 403 && API_OFF_RE.test(body);
@@ -543,8 +613,48 @@ async function claspWithApiRetry(stepName, args, opts) {
       await askToTurnOnApi();
       continue;
     }
+    if (SCOPES_RE.test(text)) {
+      throw new StepError(stepName, "Google refused because the sign-in is missing a permission (most likely a box " +
+        "left unticked on Google's page). Run this again and tick every box. " + tail(text, 4));
+    }
     throw new StepError(stepName, tail(text) || `clasp exited with code ${r.code}`);
   }
+}
+
+// ---------- granted permissions (scopes) ----------
+const tokeninfoUrl = () => (env.PD_TOKENINFO_URL && LOCAL_TEST_URL_RE.test(env.PD_TOKENINFO_URL) ? env.PD_TOKENINFO_URL : TOKENINFO_URL);
+/**
+ * Asks Google which scopes the fresh sign-in really holds. Returns { missing: [...] } (empty when all are there), or
+ * null when Google's answer can't be read (then the run goes on, as before this check existed).
+ * The token goes in a POST body, never in a URL.
+ */
+async function missingScopes(needed) {
+  if (env.PD_SKIP_SCOPE_CHECK === "1" || !authDir) return null;
+  const access = readJson(authFileOf(authDir))?.tokens?.default?.access_token;
+  if (typeof access !== "string" || !access) return null;
+  try {
+    const res = await fetch(tokeninfoUrl(), {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ access_token: access }).toString(),
+      signal: AbortSignal.timeout(15000),
+      redirect: "error", // never forward the token to another host
+    });
+    if (!res.ok) return null;
+    const info = await res.json();
+    if (typeof info?.scope !== "string") return null;
+    const granted = new Set(info.scope.split(/\s+/).filter(Boolean));
+    return { missing: needed.filter((s) => !granted.has(s)) };
+  } catch {
+    return null;
+  }
+}
+const shortScope = (s) => s.startsWith(SCOPE) ? s.slice(SCOPE.length) : s;
+function explainMissing(missing, signedOut) {
+  say("",
+    "Google gave only part of the access this needs. Most likely a box was left unticked on Google's page.",
+    `  (Missing: ${missing.map(shortScope).join(", ")})`,
+    signedOut ? "Nothing was changed. This computer was signed out again." : "Nothing was changed.");
 }
 
 // ---------- main ----------
@@ -628,19 +738,57 @@ async function main() {
     // b. Sign in, into a fresh temp folder only.
     stage = "login";
     step("Signing in to Google");
-    say("  Your browser opens. Pick your Google account and click Allow.");
+    say("  Your browser opens. Pick your Google account. If Google shows boxes to tick, tick EVERY box, then click the",
+      "  button to go on.");
     fs.mkdirSync(stateDir, { recursive: true });
     // OneDrive folders can be reparse points: clasp compares real paths, so hand it the real one everywhere.
     stateDir = fs.realpathSync.native(stateDir);
-    authDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), AUTH_PREFIX)));
-    fs.writeFileSync(path.join(authDir, "owner.json"), JSON.stringify({ pid: process.pid }));
-    const authFile = authFileOf(authDir);
-    const base = ["-A", authFile, "-P", stateDir];
-    const login = await runClasp(["-A", authFile, "-P", authDir, "login"], { cwd: authDir, stream: true });
-    keepTokens(readTokens(authFile)); // in memory from now on, for redaction and the sign-out
-    if (login.code !== 0 || !isFile(authFile)) {
-      throw new StepError("login", tail(`${login.stdout}\n${login.stderr}`) || "Sign-in did not finish.");
+    let authFile;
+    for (let signIn = 1; ; signIn++) {
+      authDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), AUTH_PREFIX)));
+      fs.writeFileSync(path.join(authDir, "owner.json"), JSON.stringify({ pid: process.pid }));
+      authFile = authFileOf(authDir);
+      const login = await runClasp(["-A", authFile, "-P", authDir, "login"], { cwd: authDir, stream: true });
+      keepTokens(readTokens(authFile)); // in memory from now on, for redaction and the sign-out
+      if (login.code !== 0 || !isFile(authFile)) {
+        throw new StepError("login", tail(`${login.stdout}\n${login.stderr}`) || "Sign-in did not finish.");
+      }
+      // Before anything changes: did Google grant every permission push and deploy need?
+      stage = "scopes";
+      const check = await missingScopes(mode === "new" ? NEEDED_SCOPES_NEW : NEEDED_SCOPES);
+      result.scopeCheck = check ? (check.missing.length ? "missing" : "ok") : "not-checked";
+      if (!check || !check.missing.length) {
+        if (signIn > 1) result.signIns = signIn; // total sign-ins this run
+        break;
+      }
+      result.missingScopes = check.missing.map(shortScope);
+      result.signIns = signIn;
+      // Sign this partial grant out completely, so the next sign-in asks for every permission again (clasp doesn't
+      // send prompt=consent, so without the revoke Google would only re-ask for what's missing). Quiet: the final
+      // sign-out revokes clasp's whole grant on the account, which also covers this one.
+      await signOutAndClean({ quiet: true });
+      const signedOut = result.revoked === true && result.authFolderDeleted !== false;
+      if (result.revoked !== true && result.revoked !== "skipped") result.earlierRevokeUnconfirmed = true;
+      if (result.authFolderDeleted === false) result.earlierAuthFolderLeft = true;
+      if (!aborting) {
+        delete result.revoked; // the next sign-in's own sign-out is recorded fresh
+        delete result.authFolderDeleted;
+      }
+      explainMissing(check.missing, signedOut);
+      if (signIn >= MAX_SIGN_INS) {
+        throw new StepError("scopes", `Google still left out ${result.missingScopes.join(", ")} after ${MAX_SIGN_INS} sign-ins. ` +
+          "Nothing was changed.");
+      }
+      say("Next: your browser opens Google's page again. Pick your account and make sure EVERY box on that page is",
+        "ticked, then click the button to go on.",
+        "Press Enter to open Google's page again, or close this window to stop.");
+      if ((await waitForEnter()) === null) throw new StepError("scopes", "Stopped before signing in again. Nothing was changed.");
+      say("  Your browser opens. Pick your Google account, tick every box, and click the button to go on.");
+      stage = "login";
     }
+    if (result.signIns && result.scopeCheck === "ok") say("  All permissions granted this time.");
+    if (result.scopeCheck === "ok") delete result.missingScopes;
+    const base = ["-A", authFile, "-P", stateDir];
 
     // Pre-check the API setting so a failed create doesn't leave a stray empty Sheet.
     stage = "api-setting";
@@ -719,7 +867,8 @@ async function main() {
     stage = "finish";
     step("Signing this computer out of Google and finishing");
     await signOutAndClean();
-    if (result.revoked !== false && result.authFolderDeleted) say("  Signed out; the temporary sign-in file is deleted.");
+    earlierRetryDone = true;
+    if (result.revoked !== false && result.authFolderDeleted && !result.earlierAuthFolderLeft) say("  Signed out; the temporary sign-in file is deleted.");
     const prev = existing.deployment;
     const scopesChanged = mode === "update" && (!Array.isArray(prev.oauthScopes) ||
       JSON.stringify([...prev.oauthScopes].sort()) !== JSON.stringify(payload.oauthScopes));
@@ -754,7 +903,8 @@ async function main() {
     return result.ok ? 0 : 1;
   } finally {
     if (!aborting) {
-      try { await signOutAndClean(); } catch { /* reported inside */ }
+      try { await signOutAndClean({ retry: !earlierRetryDone }); } catch { /* reported inside */ }
+      warnIfEarlierGrantLive();
       writeResult();
     }
     if (rl) rl.close();
