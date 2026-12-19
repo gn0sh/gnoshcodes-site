@@ -7,7 +7,7 @@ function feedbackHelper(api, where) {
   $('helper')?.remove();
   if (!info) return;
   // The conversation stays with this browser tab, so it carries on from page to page of the website.
-  const KEY = 'helper-' + where().split('-')[0].replace(/^(today|people|paper|settings)$/, 'staff');
+  const KEY = 'helper-' + where().split('-')[0].replace(/^(today|appointments|people|paper|numbers|settings)$/, 'staff');
   const saved = JSON.parse(sessionStorage.getItem(KEY) || 'null') || { chat: newId(), lines: [['them', info.hello]], open: false, seen: false, pending: null };
   const keep = () => sessionStorage.setItem(KEY, JSON.stringify(saved));
   const log = h('div', { class: 'chat', role: 'log', 'aria-live': 'polite' });

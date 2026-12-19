@@ -2,7 +2,7 @@
 'use strict';
 const POLL_MS = 4000;
 const api = makeApi('staff', sessionStorage);
-const VIEWS = { today: 'Today', people: 'Find a person', paper: 'Add from paper', settings: 'Settings' };
+const VIEWS = { today: 'Today', appointments: 'Appointments', people: 'People', paper: 'From paper', numbers: 'Numbers', settings: 'Settings' };
 let board = null, view = 'today', open = null, pollTimer = null, polling = false, session = 0;
 const drafts = new Map();                                    // what has been tapped so far, kept per visit
 
@@ -55,7 +55,7 @@ async function busy(btn, msg, work) {
 function start() {
   session++;
   clearTimeout(pollTimer);
-  board = null; open = null; view = 'today'; drafts.clear(); polling = false;
+  board = null; open = null; view = 'today'; Object.assign(cal, { day: null, list: [], rev: null, form: null }); drafts.clear(); polling = false;
   $('bar').hidden = !api.signedIn;
   $('offline').hidden = true;
   feedbackHelper(api, () => view);
@@ -77,6 +77,8 @@ function drawNav() {
 function draw() {
   drawNav();
   if (view === 'today') drawToday();
+  if (view === 'appointments') drawAppointments();
+  if (view === 'numbers') drawNumbers();
   if (view === 'people') drawPeople();
   if (view === 'paper') drawPaper();
   if (view === 'settings') drawSettings();
@@ -85,6 +87,7 @@ function draw() {
 function onBoard() {
   if (!$('nav').childElementCount || !$('view')) return draw();
   drawNav();
+  if (view === 'appointments' && cal.rev !== board.rev) loadCal();      // the open form is left alone
   if (view !== 'today') return;
   drawList();
   if (open && !board.waiting.some((v) => v.id === open)) { open = null; drawPanel(); } else if (!open) drawPanel();
@@ -106,7 +109,8 @@ function drawList() {
     h('h1', {}, niceDate(board.day)),
     h('h2', {}, 'Waiting'),
     w.length ? h('ul', { class: 'rows' }, w.map((v) => h('li', {}, h('button', { class: 'row', 'data-visit': v.id, 'aria-pressed': String(open === v.id), onclick: () => choose(v.id) },
-      h('span', { class: 'who' }, fullName(v), h('small', {}, 'Signed in ' + clock(v.arrived))), badge(v))))) : h('p', { class: 'empty' }, 'Nobody is waiting. New sign-ins show up here by themselves.'),
+      h('span', { class: 'who' }, fullName(v), h('small', {}, (v.appt ? niceTime(v.appt.time) + ' appointment, ' : '') + 'signed in ' + clock(v.arrived))), badge(v))))) : h('p', { class: 'empty' }, 'Nobody is waiting. New sign-ins show up here by themselves.'),
+    ...expected(),
     h('h2', {}, 'Finished today', board.done.length > 0 && ' (' + board.done.length + ')'),
     board.done.length ? h('ul', { class: 'rows' }, board.done.map((v) => h('li', { class: 'row done' },
       h('span', { class: 'who' }, v.name, h('small', {}, itemText(v.items)), v.reason && h('small', {}, v.reason)),
@@ -134,6 +138,7 @@ function drawPanel() {
   $('panel').replaceChildren(
     h('div', { class: 'top' }, h('div', {}, h('h1', {}, known ? fullName(known) : fullName(v)), h('p', { class: 'soft' }, birthday(known ? known.bday || v.bday : v.bday) || 'No birthday given')),
       !v.client && h('button', { onclick: () => { d.client = null; d.searching = true; again(); } }, 'Someone else?')),
+    v.appt?.note && h('p', { class: 'advice' }, h('strong', {}, 'From their appointment'), v.appt.note),
     isNew ? h('p', { class: 'advice ok' }, h('strong', {}, 'First visit'), 'A record will be made when you press Done.') : advice(known.now),
     known && facts(known),
     itemEditor(d, {
@@ -310,6 +315,11 @@ function drawSettings() {
     check('streak', 'Take a break after several months in a row', s.streak.on, (v) => { s.streak.on = v; }),
     row('max', 'Months in a row', num('max', s.streak.max, (v) => { s.streak.max = v; })), row('rest', 'Months off', num('rest', s.streak.rest, (v) => { s.streak.rest = v; })),
     check('empty', 'Count a visit even when nothing was taken', s.emptyCounts, (v) => { s.emptyCounts = v; }),
+    h('h2', {}, 'Open for appointments'),
+    h('div', { class: 'days' }, DAYS.map((d, i) => check('day-' + i, d, s.hours.days.includes(i), (v) => { s.hours.days = v ? [...s.hours.days, i] : s.hours.days.filter((x) => x !== i); }))),
+    row('open', 'From', h('input', { id: 'open', class: 'num', type: 'time', value: s.hours.open, oninput: (e) => { s.hours.open = e.target.value; } })),
+    row('close', 'Until', h('input', { id: 'close', class: 'num', type: 'time', value: s.hours.close, oninput: (e) => { s.hours.close = e.target.value; } })),
+    row('minutes', 'Minutes for each appointment', num('minutes', s.hours.minutes, (v) => { s.hours.minutes = v; })),
     h('h2', {}, 'Items per visit'), items,
     h('button', { onclick: () => { s.items.push({ id: 'k' + newId().slice(0, 10), name: '', limit: null }); paint(); items.lastElementChild.firstElementChild.focus(); } }, 'Add an item'),
     row('total', 'Limit for everything together', num('total', s.totalLimit, (v) => { s.totalLimit = v; }, 'No limit')),

@@ -237,3 +237,69 @@ test('helper: it stops after 40 replies in one chat, so it can’t run up a bill
   assert.equal(d.sent.length, 40);
   assert.ok(d.tabs.get('feedback').some((r) => r[5] === 'one more'));
 });
+
+/* ---------- appointments ---------- */
+const FRI = '2026-12-18';
+test('appointments: book, see, move, cancel; the tablet code can do none of it', () => {
+  const d = desk(), a = { id: id(), first: 'Nora', last: 'Invented', date: '2026-12-23', time: '10:00', note: 'Coat' }, see = () => d.staff('appts', { from: FRI, to: '2026-12-31' }).data.list;
+  for (const x of ['appts', 'apptSave', 'apptStatus']) assert.equal(code(d.tab(x, a)), 'SIGN_IN');
+  assert.equal(code(d.staff('apptSave', a)), 'OK'); assert.equal(code(d.staff('apptSave', a)), 'OK');
+  assert.equal(see().length, 1, 'saving twice books once');
+  d.staff('apptSave', { ...a, date: '2026-12-24', time: '13:30' });
+  assert.deepEqual([see()[0].date, see()[0].time, see()[0].note], ['2026-12-24', '13:30', 'Coat']);
+  assert.equal(code(d.staff('apptStatus', { id: a.id, to: 'missed' })), 'BAD_REQUEST', 'a future one can’t be missed yet');
+  d.staff('apptStatus', { id: a.id, to: 'cancelled' });
+  assert.equal(see().length, 0);
+  assert.equal(code(d.staff('apptSave', a)), 'APPT_DONE');
+});
+test('appointments: bad days, times, names and ranges are refused', () => {
+  const d = desk(), a = { id: id(), first: 'A', last: 'B', date: '2026-12-23', time: '10:00' };
+  for (const x of [{ date: '2026-12-17' }, { date: '2026-02-30' }, { date: '2029-01-01' }, { time: '25:00' }, { time: '' }]) assert.equal(code(d.staff('apptSave', { ...a, ...x })), 'BAD_WHEN');
+  assert.equal(code(d.staff('apptSave', { ...a, last: ' ' })), 'BAD_NAME');
+  for (const x of [{ from: FRI, to: '2027-12-18' }, { from: FRI, to: FRI.slice(0, 7) }, { from: '2026-12-20', to: FRI }]) assert.equal(code(d.staff('appts', x)), 'BAD_REQUEST');
+});
+test('appointments: signing in on the tablet ticks it off, and the tablet never learns that', () => {
+  const d = desk(); d.staff('demo');
+  assert.deepEqual(d.staff('board').data.appts.map((a) => a.first), ['Rosa', 'Nora']);
+  const known = d.tab('checkin', { id: id(), first: 'nora', last: 'INVENTED', bday: '' }), walkIn = d.tab('checkin', { id: id(), first: 'Walk', last: 'In', bday: '' });
+  assert.deepEqual(known, walkIn);
+  const b = d.staff('board').data;
+  assert.deepEqual(b.appts.map((a) => a.first), ['Rosa']);
+  assert.deepEqual(b.waiting.map((w) => w.appt), [{ time: '13:00', note: 'Job interview on Friday' }, null]);
+  assert.equal(d.staff('appts', { from: FRI, to: FRI }).data.list.find((a) => a.first === 'Nora').status, 'arrived');
+});
+test('appointments: “They’re here” works without the tablet, once, and knows the person', () => {
+  const d = desk(); d.staff('demo');
+  const a = d.staff('board').data.appts[0];
+  d.staff('apptStatus', { id: a.id, to: 'arrived' }); d.staff('apptStatus', { id: a.id, to: 'arrived' });
+  const w = d.staff('board').data.waiting;
+  assert.deepEqual([w.length, w[0].client.first, w[0].appt.time], [1, 'Rosa', '10:00']);
+  assert.equal(code(d.staff('apptStatus', { id: a.id, to: 'cancelled' })), 'APPT_DONE');
+});
+test('appointments: an early visit is pointed out, never blocked', () => {
+  const d = desk(); d.staff('demo');
+  const dana = d.staff('search', { q: 'dana' }).data.clients[0], a = { id: id(), client: dana.id, date: '2027-01-06', time: '09:00' };
+  assert.equal(code(d.staff('apptSave', a)), 'OK');
+  assert.equal(d.staff('appts', { from: '2027-01-06', to: '2027-01-06' }).data.list.find((x) => x.id === a.id).early, '2027-03-01');
+});
+test('appointments: an older Sheet gets the new tab and opening hours by itself', () => {
+  const d = desk(), s = d.staff('board').data.settings, { hours, ...old } = s;
+  d.props.set('SETTINGS', JSON.stringify({ ...old, confirmed: true })); d.tabs.delete('appointments');
+  assert.deepEqual(d.staff('board').data.settings.hours, hours);
+  assert.equal(code(d.staff('apptSave', { id: id(), first: 'A', last: 'B', date: '2026-12-23', time: '10:00' })), 'OK');
+  assert.equal(d.tabs.get('appointments')[0][0], 'id');
+  for (const h of [{ ...hours, days: [] }, { ...hours, close: '08:00' }, { ...hours, minutes: 0 }]) assert.equal(code(d.staff('settings', { settings: { ...s, hours: h } })), 'BAD_SETTINGS');
+});
+
+/* ---------- numbers ---------- */
+test('numbers: people counted once, first-timers, items and months, and never a name', () => {
+  const d = desk(), see = (from, to) => d.staff('numbers', { from, to }).data;
+  const add = (first, date, items, client) => d.staff('finish', { id: id(), date, client: client || 'new', first, last: 'X', items, anyway: true }).data.client;
+  const a = add('Zora', '2026-10-05', { tops: 2 }); add('', '2026-11-05', { tops: 1, shoes: 1 }, a); add('Yves', '2026-11-20', { jacket: 1 }); add('Wynn', '2026-12-02', {});
+  assert.deepEqual(see('2026-11-01', '2026-11-30'), { from: '2026-11-01', to: '2026-11-30', visits: 2, total: 3, items: { tops: 1, shoes: 1, jacket: 1 }, people: 2, fresh: 1, months: [{ month: '2026-11', visits: 2, people: 2, items: 3 }] });
+  const y = see('2026-01-01', '2026-12-31');
+  assert.deepEqual([y.visits, y.people, y.fresh, y.total, y.months.length], [4, 3, 3, 5, 3]);
+  assert.ok(!/Zora|Yves|Wynn/.test(JSON.stringify(y)));
+  assert.equal(code(d.tab('numbers', { from: '2026-01-01', to: '2026-12-31' })), 'SIGN_IN');
+  for (const x of [{ from: '2026-12-31', to: '2026-01-01' }, { from: '', to: '' }]) assert.equal(code(d.staff('numbers', x)), 'BAD_RANGE');
+});
