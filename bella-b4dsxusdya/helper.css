@@ -1,0 +1,35 @@
+/* The feedback helper and the code screen: test version only. Everything is scoped, so it can sit on any page. */
+#helper, .code { --b: #8a1145; --ink: #1b1b1b; --soft: #57504e; --blush: #fbf2ec; color: var(--ink); font: 400 17px/1.45 system-ui, "Segoe UI", sans-serif; text-align: left; }
+#helper *, .code * { box-sizing: border-box; font-family: inherit; letter-spacing: 0; }
+#helper { position: fixed; right: 16px; bottom: 16px; z-index: 20; }
+.tablet #helper { top: 50px; bottom: auto; }                 /* clear of the sign-in button */
+.staff #helper { right: auto; left: 16px; }                  /* clear of the plus and minus buttons */
+#helper button, .code button { min-height: 48px; padding: 8px 16px; border: 2px solid var(--b); border-radius: 4px; background: #fff; color: var(--b); font-size: 17px; font-weight: 600; line-height: 1.2; cursor: pointer; }
+#helper button:hover { background: var(--blush); }
+#helper button:disabled, .code button:disabled { opacity: .5; cursor: default; }
+#helper button.send, .code button { background: var(--b); color: #fff; }
+#helper :focus-visible, .code :focus-visible { outline: 3px solid var(--b); outline-offset: 2px; }
+#helper [hidden] { display: none !important; }
+#helper .panel { width: min(390px, calc(100vw - 32px)); height: min(600px, calc(100dvh - 70px)); display: flex; flex-direction: column; gap: 10px; padding: 12px 16px 16px; background: #fff; border: 2px solid var(--b); border-radius: 4px; }
+#helper p { margin: 0; max-width: none; font-size: 17px; line-height: 1.45; }
+#helper .head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+#helper .about { color: var(--soft); font-size: 15px; }
+#helper .chat { flex: 1; min-height: 100px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+#helper .chat p { padding: 8px 12px; border-radius: 4px; max-width: 92%; white-space: pre-wrap; overflow-wrap: anywhere; }
+#helper .them { background: var(--blush); align-self: flex-start; }
+#helper .me { background: #efefef; align-self: flex-end; }
+#helper .waiting { color: var(--soft); }
+#helper form { display: flex; gap: 8px; }
+#helper textarea { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid var(--soft); border-radius: 4px; background: #fff; color: var(--ink); font-size: 17px; line-height: 1.4; resize: none; }
+#helper .hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.code { max-width: 420px; margin: 10vh auto 0; padding: 0 20px; font-size: 18px; }
+.code img { display: block; height: 130px; max-width: 100%; width: auto; object-fit: contain; object-position: left; margin: 0 0 24px; }
+.code h1 { margin: 0 0 8px; font-size: 32px; line-height: 1.2; }
+.code p { margin: 0 0 12px; }
+.code label { display: block; font-weight: 600; margin-bottom: 4px; }
+.code button { margin-top: 12px; }
+.code input { width: 100%; min-height: 52px; padding: 8px 12px; border: 1px solid var(--soft); border-radius: 4px; font-size: 18px; }
+.code .problem { color: var(--b); font-weight: 600; min-height: 1.45em; margin: 8px 0; }
+.locked body > :not(#gate) { display: none !important; }
+@media (max-width: 859px) { .tablet #helper { top: auto; bottom: 16px; } }
+@media print { #helper { display: none; } }
