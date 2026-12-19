@@ -53,7 +53,7 @@ export function load({ now, ai } = {}) {
       formatDate: (d, zone) => new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d),
     },
   });
-  for (const f of ['rules.gs', 'app.gs', 'helper.gs', 'setup.gs']) vm.runInContext(fs.readFileSync(path.join(B, f), 'utf8'), ctx, { filename: f });
+  for (const f of ['rules.gs', 'app.gs', 'appointments.gs', 'helper.gs', 'setup.gs']) vm.runInContext(fs.readFileSync(path.join(B, f), 'utf8'), ctx, { filename: f });
   ctx.prepare_();
   const post = (body) => ctx.doPost({ postData: { contents: body } }).text;
   return { ctx, props, tabs, clock, post, call: (q) => JSON.parse(post(JSON.stringify(q))) };

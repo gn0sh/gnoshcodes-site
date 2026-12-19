@@ -5,6 +5,7 @@ var DEFAULT_SETTINGS = {
   streak: { on: true, max: 5, rest: 3 },       // after 5 months in a row, 3 full months off
   emptyCounts: false,                          // does a visit with nothing taken count?
   totalLimit: null,
+  hours: { days: [3, 4, 5], open: '09:00', close: '15:00', minutes: 60 },   // Wednesday to Friday; to confirm
   items: [
     { id: 'tops', name: 'Tops', limit: 5 },
     { id: 'bottoms', name: 'Pants and skirts', limit: 5 },
@@ -75,6 +76,13 @@ function wholeNumber_(v, lo, hi) {
   if (v === '' || v === null || !Number.isInteger(n) || n < lo || n > hi) throw apiError_('BAD_SETTINGS');
   return n;
 }
+function cleanHours_(x) {
+  if (!x) return JSON.parse(JSON.stringify(DEFAULT_SETTINGS.hours));
+  var days = Array.isArray(x.days) ? [0, 1, 2, 3, 4, 5, 6].filter(function (d) { return x.days.indexOf(d) >= 0; }) : [];
+  var t = /^([01]\d|2[0-3]):[0-5]\d$/;
+  if (!days.length || !t.test(x.open) || !t.test(x.close) || x.close <= x.open) throw apiError_('BAD_SETTINGS');
+  return { days: days, open: x.open, close: x.close, minutes: wholeNumber_(x.minutes, 10, 240) };
+}
 function cleanSettings_(x) {
   if (!x || !x.spacing || !x.streak || !Array.isArray(x.items) || !x.items.length || x.items.length > 30) throw apiError_('BAD_SETTINGS');
   var ids = {};
@@ -84,6 +92,7 @@ function cleanSettings_(x) {
     streak: { on: x.streak.on === true, max: wholeNumber_(x.streak.max, 1, 24), rest: wholeNumber_(x.streak.rest, 1, 24) },
     emptyCounts: x.emptyCounts === true,
     totalLimit: x.totalLimit === null ? null : wholeNumber_(x.totalLimit, 0, 999),
+    hours: cleanHours_(x.hours),
     items: x.items.map(function (k) {
       var id = String(k.id || ''), name = cleanText_(k.name, 40);
       if (!/^[a-z0-9-]{1,40}$/.test(id) || ids[id] || !name) throw apiError_('BAD_SETTINGS');

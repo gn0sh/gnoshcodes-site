@@ -6,6 +6,8 @@
 var TABS = {
   people: ['id', 'first', 'last', 'bday', 'phone', 'note', 'added'],
   visits: ['id', 'person', 'name', 'date', 'status', 'arrived', 'finished', 'items', 'total', 'reason', 'source', 'first', 'last', 'bday'],
+  appointments: ['id', 'person', 'first', 'last', 'phone', 'date', 'time', 'status', 'note', 'visit', 'source', 'made'],
+  ideas: ['id', 'question', 'answer', 'when'],
   feedback: ['id', 'chat', 'when', 'screen', 'who', 'text'],
 };
 var ERRORS = {
@@ -20,6 +22,10 @@ var ERRORS = {
   NEEDS_REASON: 'This visit is outside the usual limits. Choose “Serve anyway” to save it.',
   BUSY: 'Busy for a moment. Please try again.',
   FULL: 'Too many sign-ins today.',
+  BAD_RANGE: 'Please pick a first and last day.',
+  BAD_WHEN: 'Please pick a day from today on, and a time.',
+  BAD_NAME: 'Please add the first and last name.',
+  APPT_DONE: 'That appointment is already finished.',
   HELPER_OFF: 'The helper isn’t on right now.',
   HELPER_BUSY: 'I saved what you said, but I couldn’t answer just now.',
   HELPER_LIMIT: 'Thank you! That’s all I can take in for now. The team will read everything you said.',
@@ -88,8 +94,13 @@ function isTest_() { return props_().getProperty('TEST') !== 'false'; }
 
 /* ---------- the Sheet ---------- */
 function sheet_(tab) {
-  var s = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(tab);
-  if (!s) throw apiError_('CLOSED');
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), s = ss.getSheetByName(tab);
+  if (!s) {                                                  // a tab added by a newer version makes itself
+    if (!props_().getProperty('SECRET')) throw apiError_('CLOSED');
+    s = ss.insertSheet(tab);
+    s.getRange(1, 1, 1, TABS[tab].length).setValues([TABS[tab]]).setFontWeight('bold');
+    s.setFrozenRows(1);
+  }
   return s;
 }
 function safe_(v) {                                          // typed text can never turn into a formula
@@ -116,7 +127,11 @@ function put_(tab, o) { write_(tab, o.row, [o]); }
 function bump_() { props_().setProperty('REV', String(Date.now()) + Math.floor(Math.random() * 1000)); }
 function settings_() {
   var t = props_().getProperty('SETTINGS');
-  return t ? JSON.parse(t) : JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  var d = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  if (!t) return d;
+  var s = JSON.parse(t);
+  if (!s.hours) s.hours = d.hours;                            // saved before appointments existed
+  return s;
 }
 function today_() { return Utilities.formatDate(new Date(), 'America/Chicago', 'yyyy-MM-dd'); }
 function cleanText_(v, max) {
@@ -156,12 +171,14 @@ function actBoard_(q) {
   var people = rows_('people'), visits = rows_('visits'), s = settings_(), map = {};
   people.forEach(function (p) { map[p.id] = p; });
   var mine = visits.filter(function (v) { return v.date === day; });
+  var appts = rows_('appointments').filter(function (a) { return a.date === day; });
   return {
     rev: rev, day: day, settings: s, test: isTest_(), clients: people.length,
     waiting: mine.filter(function (v) { return v.status === 'waiting'; }).map(function (v) {
       var m = v.person && map[v.person] ? { sure: v.person, maybe: [] } : matchPeople_(v, people);
       return {
         id: v.id, first: v.first, last: v.last, bday: v.bday, arrived: v.arrived,
+        appt: appts.filter(function (a) { return a.visit === v.id; }).map(function (a) { return { time: a.time, note: a.note }; })[0] || null,
         client: m.sure ? card_(map[m.sure], visits, s, day, v.id) : null,
         maybe: m.sure ? [] : m.maybe.map(function (i) { return card_(map[i], visits, s, day, v.id); }),
       };
@@ -169,6 +186,8 @@ function actBoard_(q) {
     done: mine.filter(function (v) { return v.status === 'done'; }).map(function (v) {
       return { id: v.id, name: v.name, finished: v.finished, total: Number(v.total) || 0, items: itemsOf_(v), reason: v.reason };
     }).sort(function (a, b) { return a.finished < b.finished ? 1 : -1; }),
+    appts: appts.filter(function (a) { return a.status === 'booked'; }).sort(function (a, b) { return a.time < b.time ? -1 : 1; })
+      .map(function (a) { return { id: a.id, time: a.time, first: a.first, last: a.last, note: a.note }; }),
   };
 }
 
@@ -184,7 +203,11 @@ function actCheckin_(q) {
   var twice = mine.some(function (v) {
     return v.status === 'waiting' && norm_(v.first) === norm_(first) && norm_(v.last) === norm_(last) && v.bday === bday;
   });
-  if (!twice) add_('visits', [{ id: id, name: first + ' ' + last, date: day, status: 'waiting', arrived: new Date().toISOString(), source: 'tablet', first: first, last: last, bday: bday }]);
+  if (!twice) {
+    var v = { id: id, name: first + ' ' + last, date: day, status: 'waiting', arrived: new Date().toISOString(), source: 'tablet', first: first, last: last, bday: bday };
+    add_('visits', [v]);
+    linkAppt_(v);
+  }
   return {};
 }
 function newPerson_(q) {
@@ -251,16 +274,36 @@ function actSettings_(q) {
   bump_();
   return { settings: s };
 }
+/** Totals for any stretch of time. Never any names. */
+function actNumbers_(q) {
+  if (!isDate_(q.from) || !isDate_(q.to) || q.to < q.from || q.to > addDays_(q.from, 3660)) throw apiError_('BAD_RANGE');
+  var done = rows_('visits').filter(function (v) { return v.status === 'done'; }), first = {}, all = {}, months = {}, items = {}, total = 0, count = 0;
+  done.forEach(function (v) { if (!first[v.person] || v.date < first[v.person]) first[v.person] = v.date; });
+  done.forEach(function (v) {
+    if (v.date < q.from || v.date > q.to) return;
+    var m = months[v.date.slice(0, 7)] = months[v.date.slice(0, 7)] || { visits: 0, items: 0, who: {} }, it = itemsOf_(v), n = sumItems_(it);
+    count++; total += n; all[v.person] = true;
+    m.visits++; m.items += n; m.who[v.person] = true;
+    Object.keys(it).forEach(function (k) { items[k] = (items[k] || 0) + it[k]; });
+  });
+  var who = Object.keys(all);
+  return {
+    from: q.from, to: q.to, visits: count, total: total, items: items, people: who.length,
+    fresh: who.filter(function (p) { return first[p] >= q.from; }).length,
+    months: Object.keys(months).sort().map(function (k) { return { month: k, visits: months[k].visits, people: Object.keys(months[k].who).length, items: months[k].items }; }),
+  };
+}
 /** Test version only: throw everything away and start over with made-up people. */
 function actDemo_() {
   if (!isTest_()) throw apiError_('NOT_TEST');
-  ['people', 'visits'].forEach(function (t) {
+  ['people', 'visits', 'appointments'].forEach(function (t) {
     var s = sheet_(t), n = s.getLastRow() - 1;
     if (n > 0) s.getRange(2, 1, n, TABS[t].length).clearContent();
   });
   var d = demo_(today_());
   add_('people', d.people);
   add_('visits', d.visits);
+  add_('appointments', demoAppts_(today_(), d.people, settings_()));
   bump_();
   return {};
 }
@@ -269,10 +312,10 @@ function demo_(today) {
   var m = monthIndex_(today), P = [], V = [];
   function at(back, day) { return monthStart_(m - back).slice(0, 8) + ('0' + day).slice(-2); }
   function mk(first, last, bday, dates) {
-    var id = Utilities.getUuid(), kinds = [{ tops: 3, bottoms: 2 }, { tops: 2, shoes: 1 }, { dress: 1, bag: 1 }];
+    var id = Utilities.getUuid(), kinds = [{ tops: 3, bottoms: 2 }, { tops: 2, shoes: 1 }, { dress: 1, bag: 1 }, { jacket: 1, tops: 2, kids: 3 }, { bottoms: 1, shoes: 1, jacket: 1 }], start = P.length;
     P.push({ id: id, first: first, last: last, bday: bday, added: dates[0] });
     dates.forEach(function (d, i) {
-      var it = kinds[i % 3];
+      var it = kinds[(i + start) % 5];
       V.push({ id: Utilities.getUuid(), person: id, name: first + ' ' + last, date: d, status: 'done', items: JSON.stringify(it), total: sumItems_(it), source: 'demo', first: first, last: last, bday: bday });
     });
   }
@@ -282,6 +325,13 @@ function demo_(today) {
   mk('Marie', 'Pretend', '', [at(2, 18)]);
   mk('June', 'Madeup', '01-30', [at(0, 1)]);
   mk('June', 'Madeup', '09-12', [at(6, 20)]);
+  // a quiet year of other made-up people, so the Numbers page has something to add up
+  ['Ada', 'Bea', 'Cleo', 'Della', 'Etta', 'Fern', 'Gwen', 'Hope', 'Iris', 'Joy', 'Kit', 'Lena', 'Mabel', 'Nell', 'Olive', 'Pearl', 'Quinn', 'Ruth', 'Stella', 'Thea'].forEach(function (first, i) {
+    var a = 1 + (i * 7) % 11, days = [at(a, 2 + i)];
+    if (i % 3 === 0 && a > 3) days.push(at(a - 2, 3 + i));
+    if (i % 4 === 0 && a > 5) days.push(at(a - 5, 4 + i));
+    mk(first, ['Imaginary', 'Placeholder', 'Makebelieve'][i % 3], '', days);
+  });
   return { people: P, visits: V };
 }
 
@@ -290,9 +340,15 @@ var ACTIONS = {
   checkin: { role: 'tablet', run: actCheckin_, lock: true },
   board: { role: 'staff', run: actBoard_ },
   search: { role: 'staff', run: actSearch_ },
+  numbers: { role: 'staff', run: actNumbers_ },
   finish: { role: 'staff', run: actFinish_, lock: true },
   status: { role: 'staff', run: actStatus_, lock: true },
   settings: { role: 'staff', run: actSettings_, lock: true },
   demo: { role: 'staff', run: actDemo_, lock: true },
+  appts: { role: 'staff', run: function (q) { return actAppts_(q); } },
+  apptSave: { role: 'staff', run: function (q) { return actApptSave_(q); }, lock: true },
+  apptStatus: { role: 'staff', run: function (q) { return actApptStatus_(q); }, lock: true },
+  ideas: { role: 'staff', run: function () { return actIdeas_(); } },
+  idea: { role: 'staff', run: function (q) { return actIdea_(q); }, lock: true },
   feedback: { role: 'either', run: function (q) { return actFeedback_(q); } },   // in helper.gs, which loads later; takes its own short locks
 };
