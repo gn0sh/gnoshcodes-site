@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Check-in desk</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="helper.css">
+</head>
+<body class="staff">
+<p id="test" class="test" hidden>Test version: made-up people only</p>
+<p id="offline" class="offline" role="alert" hidden>No connection right now. Please write visits on paper; you can add them here later. Trying again…</p>
+<header id="bar" hidden>
+  <span id="logo"></span>
+  <nav id="nav" aria-label="Screens"></nav>
+  <button id="lock">Lock</button>
+</header>
+<main id="main"></main>
+<p id="toast" role="status" aria-live="polite"></p>
+<noscript>This page needs JavaScript.</noscript>
+<script src="config.js"></script>
+<script src="shared.js"></script>
+<script src="helper.js"></script>
+<script src="staff.js"></script>
+</body>
+</html>

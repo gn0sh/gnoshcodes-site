@@ -9,9 +9,9 @@ cd "$(git rev-parse --show-toplevel)"
 
 # Top-level files and directories that may publish. Anything else (apps-script/, docs/, scripts/,
 # README.md, .claude, .github, node_modules, package*.json, other dotfiles) is excluded.
-# desk-<slug>/ is matched by pattern. .nojekyll and CNAME are the only dotfiles allowed at top level.
+# desk-<slug>/ and bella-<slug>/ are matched by pattern. .nojekyll and CNAME are the only dotfiles allowed at top level.
 ALLOW_FILES=(.nojekyll CNAME index.html favicon.ico robots.txt tokens.css)
-ALLOW_DIRS=(daylight makers quick-invoice 'desk-[a-z0-9]*')
+ALLOW_DIRS=(daylight makers quick-invoice 'desk-[a-z0-9]*' 'bella-[a-z0-9]*')
 # Even inside allowed dirs: never publish Node, test or hidden files.
 EXCLUDE_RE='(^|/)(\.[^/]+|node_modules|package(-lock)?\.json|[^/]*\.(test|spec)\.[cm]?[jt]s|test|tests|test-web|dist)(/|$)'
 
