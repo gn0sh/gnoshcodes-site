@@ -303,3 +303,15 @@ test('numbers: people counted once, first-timers, items and months, and never a 
   assert.equal(code(d.tab('numbers', { from: '2026-01-01', to: '2026-12-31' })), 'SIGN_IN');
   for (const x of [{ from: '2026-12-31', to: '2026-01-01' }, { from: '', to: '' }]) assert.equal(code(d.staff('numbers', x)), 'BAD_RANGE');
 });
+
+test('ideas: answers are kept, can be changed, and the page only exists in the test version', () => {
+  const d = desk(), see = () => d.staff('ideas').data.answers;
+  assert.deepEqual(see(), {});
+  d.staff('idea', { key: 'q-hours', answer: '9 to 3' }); d.staff('idea', { key: 'q-hours', answer: '9 to 4' }); d.staff('idea', { key: 'f-remind', answer: 'Yes please' });
+  assert.deepEqual(see(), { 'q-hours': '9 to 4', 'f-remind': 'Yes please' });
+  d.staff('demo'); assert.equal(see()['q-hours'], '9 to 4', 'starting over keeps her answers');
+  for (const x of [{ key: '__proto__', answer: 'x' }, { key: 'q-hours' }, {}]) assert.equal(code(d.staff('idea', x)), 'BAD_REQUEST');
+  assert.equal(code(d.tab('ideas')), 'SIGN_IN'); assert.equal(code(d.tab('idea', { key: 'q-hours', answer: 'x' })), 'SIGN_IN');
+  d.props.set('TEST', 'false');
+  assert.equal(code(d.staff('ideas')), 'NOT_TEST'); assert.equal(code(d.staff('idea', { key: 'q-hours', answer: 'x' })), 'NOT_TEST');
+});

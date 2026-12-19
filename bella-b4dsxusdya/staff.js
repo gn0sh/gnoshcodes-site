@@ -2,7 +2,7 @@
 'use strict';
 const POLL_MS = 4000;
 const api = makeApi('staff', sessionStorage);
-const VIEWS = { today: 'Today', appointments: 'Appointments', people: 'People', paper: 'From paper', numbers: 'Numbers', settings: 'Settings' };
+const VIEWS = { today: 'Today', appointments: 'Appointments', people: 'People', paper: 'From paper', numbers: 'Numbers', settings: 'Settings', ideas: 'Ideas' };
 let board = null, view = 'today', open = null, pollTimer = null, polling = false, session = 0;
 const drafts = new Map();                                    // what has been tapped so far, kept per visit
 
@@ -71,13 +71,14 @@ function start() {
 $('lock').addEventListener('click', () => { api.signOut(); start(); });
 function go(v) { view = v; open = null; draw(); window.scrollTo(0, 0); }
 function drawNav() {
-  $('nav').replaceChildren(...Object.entries(VIEWS).map(([k, name]) => h('button', { 'aria-current': view === k ? 'page' : null, onclick: () => go(k) },
+  $('nav').replaceChildren(...Object.entries(VIEWS).filter(([k]) => k !== 'ideas' || board.test).map(([k, name]) => h('button', { 'aria-current': view === k ? 'page' : null, onclick: () => go(k) },
     name, k === 'today' && board.waiting.length > 0 && h('span', { class: 'count' }, String(board.waiting.length)))));
 }
 function draw() {
   drawNav();
   if (view === 'today') drawToday();
   if (view === 'appointments') drawAppointments();
+  if (view === 'ideas') drawIdeas();
   if (view === 'numbers') drawNumbers();
   if (view === 'people') drawPeople();
   if (view === 'paper') drawPaper();

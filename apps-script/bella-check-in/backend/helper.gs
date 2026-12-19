@@ -13,6 +13,7 @@ var HELPER_SCREENS = {
   numbers: 'the staff screen, Numbers: totals of people helped, visits and items for any dates, ready to print',
   people: 'the staff screen, People: look up someone’s past visits',
   paper: 'the staff screen, From paper: enter a visit that was written down',
+  ideas: 'the staff screen, Ideas: questions the team still needs answered, and features they could ask for',
   settings: 'the staff screen, Settings: how often people can visit and how many of each item',
   'site-home': 'the new website’s home page',
   'site-get-clothes': 'the new website’s Get clothes page',
@@ -46,6 +47,9 @@ function helperPrompt_(screen) {
     '- Appointments shows who is booked by day, week or month. Staff add bookings there for now. When someone booked for today signs in on the tablet, their appointment is ticked off by itself. Walk-ins never need one. Connecting the website’s booking page to it is planned, not done.',
     '- Numbers adds up people helped, visits, first-time visitors and each kind of item for any dates, and prints on one page with no names. It is meant for donors, grant applications and planning.',
     '- Staff can change every rule and item in Settings. The items and limits shown now are placeholders. The rule shown is one visit a calendar month and, after five months in a row, a three-month break; it still needs to be confirmed.',
+    '- The Ideas tab on the staff screen is also test-only. It lists what the team still needs to know, with boxes to answer, and features they could say yes, maybe or no to.',
+    '- Still unknown, only the boutique can answer: which items they count and the limits; the exact visit rules; whether a visit with nothing taken counts; how family shopping counts; who they serve now (women only, or men, teens and children too); open days and hours; how appointments are made and how long they last; public phone and email; donations accepted and drop-off times; what to do with the old paper records; which devices and Wi-Fi they have; who will use the staff screen.',
+    '- Possible but NOT built: booking on the website; appointment reminders (email can be free, texts usually cost a little); sizes and notes for each person; a “we need” list for donors on the website; a donation log with thank-you letters; optional extra counts for grants; “how did you hear about us”; sign-in in other languages; pop-up days; a volunteer schedule; workshop sign-ups; a rough count of what is on the racks (this one adds daily work).',
     '- This test version holds only made-up people. Real names should not be typed into it.',
     '',
     'Facts about the new website:',
@@ -117,4 +121,21 @@ function askClaude_(system, messages) {
   var text = (d.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('').trim();
   if (d.stop_reason === 'refusal' || !text) return 'I’ve saved that for the team. What else stood out to you here?';
   return text.slice(0, 2000);
+}
+
+/* ---------- the Ideas screen (test version only): one row per question or idea, newest answer kept ---------- */
+function actIdeas_() {
+  if (!isTest_()) throw apiError_('NOT_TEST');
+  var out = {};
+  rows_('ideas').forEach(function (r) { if (r.answer) out[r.id] = r.answer; });
+  return { answers: out };
+}
+function actIdea_(q) {
+  if (!isTest_()) throw apiError_('NOT_TEST');
+  if (typeof q.key !== 'string' || !/^[qf]-[a-z]{2,20}$/.test(q.key) || typeof q.answer !== 'string') throw apiError_('BAD_REQUEST');
+  var all = rows_('ideas'), r = all.filter(function (x) { return x.id === q.key; })[0], answer = cleanText_(q.answer, 1000), when = new Date().toISOString();
+  if (!r && all.length >= 100) throw apiError_('FULL');
+  var question = cleanText_(q.question, 200);                // so the tab reads like a conversation, not a list of codes
+  if (r) { r.question = question; r.answer = answer; r.when = when; put_('ideas', r); } else add_('ideas', [{ id: q.key, question: question, answer: answer, when: when }]);
+  return {};
 }

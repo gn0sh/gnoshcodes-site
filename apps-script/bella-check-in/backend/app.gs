@@ -7,6 +7,7 @@ var TABS = {
   people: ['id', 'first', 'last', 'bday', 'phone', 'note', 'added'],
   visits: ['id', 'person', 'name', 'date', 'status', 'arrived', 'finished', 'items', 'total', 'reason', 'source', 'first', 'last', 'bday'],
   appointments: ['id', 'person', 'first', 'last', 'phone', 'date', 'time', 'status', 'note', 'visit', 'source', 'made'],
+  ideas: ['id', 'question', 'answer', 'when'],
   feedback: ['id', 'chat', 'when', 'screen', 'who', 'text'],
 };
 var ERRORS = {
@@ -347,5 +348,7 @@ var ACTIONS = {
   appts: { role: 'staff', run: function (q) { return actAppts_(q); } },
   apptSave: { role: 'staff', run: function (q) { return actApptSave_(q); }, lock: true },
   apptStatus: { role: 'staff', run: function (q) { return actApptStatus_(q); }, lock: true },
+  ideas: { role: 'staff', run: function () { return actIdeas_(); } },
+  idea: { role: 'staff', run: function (q) { return actIdea_(q); }, lock: true },
   feedback: { role: 'either', run: function (q) { return actFeedback_(q); } },   // in helper.gs, which loads later; takes its own short locks
 };
