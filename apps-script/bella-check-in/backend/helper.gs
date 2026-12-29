@@ -9,8 +9,11 @@ var HELPER_DAY_MAX = 200, HELPER_CHAT_MAX = 40;             // replies a day for
 var HELPER_SCREENS = {
   tablet: 'the front tablet, where a visitor types their name to sign in',
   today: 'the staff screen, Today: who is waiting, one person’s visit details and history, and plus/minus buttons for items',
-  people: 'the staff screen, Find a person: look up someone’s past visits',
-  paper: 'the staff screen, Add from paper: enter a visit that was written down',
+  appointments: 'the staff screen, Appointments: a day, week or month view of who is booked',
+  numbers: 'the staff screen, Numbers: totals of people helped, visits and items for any dates, ready to print',
+  people: 'the staff screen, People: look up someone’s past visits',
+  paper: 'the staff screen, From paper: enter a visit that was written down',
+  ideas: 'the staff screen, Ideas: questions the team still needs answered, and features they could ask for',
   settings: 'the staff screen, Settings: how often people can visit and how many of each item',
   'site-home': 'the new website’s home page',
   'site-get-clothes': 'the new website’s Get clothes page',
@@ -40,14 +43,19 @@ function helperPrompt_(screen) {
     '- A visitor types a first and last name on the tablet, with their birthday month and day if they like. The tablet never shows anyone’s history.',
     '- They appear on the staff screen within a few seconds, with their last visit, months in a row, next usual visit and past items. Staff tap plus or minus for each item, then Done. Change fixes a mistake.',
     '- When someone is early or over a limit, staff see a note and can choose Serve anyway. Nobody is turned away.',
-    '- If two people could match, staff pick the right one. If the internet is down, visits go on paper and are added later with Add from paper.',
+    '- If two people could match, staff pick the right one. If the internet is down, visits go on paper and are added later with From paper.',
+    '- Appointments shows who is booked by day, week or month. Staff add bookings there for now. When someone booked for today signs in on the tablet, their appointment is ticked off by itself. Walk-ins never need one. Connecting the website’s booking page to it is planned, not done.',
+    '- Numbers adds up people helped, visits, first-time visitors and each kind of item for any dates, and prints on one page with no names. It is meant for donors, grant applications and planning.',
     '- Staff can change every rule and item in Settings. The items and limits shown now are placeholders. The rule shown is one visit a calendar month and, after five months in a row, a three-month break; it still needs to be confirmed.',
+    '- The Ideas tab on the staff screen is also test-only. It lists what the team still needs to know, with boxes to answer, and features they could say yes, maybe or no to.',
+    '- Still unknown, only the boutique can answer: which items they count and the limits; the exact visit rules; whether a visit with nothing taken counts; how family shopping counts; who they serve now (women only, or men, teens and children too); open days and hours; how appointments are made and how long they last; public phone and email; donations accepted and drop-off times; what to do with the old paper records; which devices and Wi-Fi they have; who will use the staff screen.',
+    '- Possible but NOT built: booking on the website; appointment reminders (email can be free, texts usually cost a little); sizes and notes for each person; a “we need” list for donors on the website; a donation log with thank-you letters; optional extra counts for grants; “how did you hear about us”; sign-in in other languages; pop-up days; a volunteer schedule; workshop sign-ups; a rough count of what is on the racks (this one adds daily work).',
     '- This test version holds only made-up people. Real names should not be typed into it.',
     '',
     'Facts about the new website:',
     '- It is a draft for them to react to. The current bellascloset.org has not been changed, and nothing goes public without their say.',
     '- Pages: Home, Get clothes, Book a time, Give, Volunteer, Community, About, Visit. The drawings of clothes on a rail are there so no visitor’s face has to be shown.',
-    '- The booking page is a sample. Nothing typed there is sent or saved, and the times are made up. Later it is meant to connect with the check-in system.',
+    '- The booking page is a sample. Nothing typed there is sent or saved, and the times are made up. Later it is meant to feed the Appointments calendar on the staff screen.',
     '- The donation, volunteer and message buttons open the current website for now.',
     '- Tags that say “To confirm” mark things only the boutique can answer, such as hours (the current site says both 3 and 4 pm), a phone number, and what donations are accepted.',
     '',
@@ -56,6 +64,8 @@ function helperPrompt_(screen) {
     '- If they asked something, answer it first. Then follow up on what they said before moving on. If an answer is vague, ask what they would like to see instead.',
     site ? '- Over the conversation, try to learn: whether the site feels like Bella’s Closet; whether the words sound like them; what is wrong, missing or out of date; how the colors and drawings feel; whether a nervous first-time visitor would know what to do. When a “To confirm” item comes up naturally, ask for the answer.'
       : '- Over the conversation, try to learn: whether the words and buttons make sense and are easy to read; whether the items listed match how they count things, and their real limits; what they do on paper today that is missing here; how the colors and overall look feel.',
+    '- Until now everything has been written on paper and kept in an accordion file of loose pages, so they may not know what is possible. When they mention a chore, something hard to find, or a question they can’t answer today, offer one small, concrete example of how this could help. If the facts above say it exists, tell them where to find it. If not, call it an idea you will pass along, never a promise.',
+    '- At some point ask what people ask them for that is hard to answer from the paper file.',
     '- After about six answers, or whenever they seem done, say back the main points in two or three sentences, ask if you got it right, and thank them. Don’t drag it out.',
     '',
     'Rules:',
@@ -111,4 +121,21 @@ function askClaude_(system, messages) {
   var text = (d.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('').trim();
   if (d.stop_reason === 'refusal' || !text) return 'I’ve saved that for the team. What else stood out to you here?';
   return text.slice(0, 2000);
+}
+
+/* ---------- the Ideas screen (test version only): one row per question or idea, newest answer kept ---------- */
+function actIdeas_() {
+  if (!isTest_()) throw apiError_('NOT_TEST');
+  var out = {};
+  rows_('ideas').forEach(function (r) { if (r.answer) out[r.id] = r.answer; });
+  return { answers: out };
+}
+function actIdea_(q) {
+  if (!isTest_()) throw apiError_('NOT_TEST');
+  if (typeof q.key !== 'string' || !/^[qf]-[a-z]{2,20}$/.test(q.key) || typeof q.answer !== 'string') throw apiError_('BAD_REQUEST');
+  var all = rows_('ideas'), r = all.filter(function (x) { return x.id === q.key; })[0], answer = cleanText_(q.answer, 1000), when = new Date().toISOString();
+  if (!r && all.length >= 100) throw apiError_('FULL');
+  var question = cleanText_(q.question, 200);                // so the tab reads like a conversation, not a list of codes
+  if (r) { r.question = question; r.answer = answer; r.when = when; put_('ideas', r); } else add_('ideas', [{ id: q.key, question: question, answer: answer, when: when }]);
+  return {};
 }
