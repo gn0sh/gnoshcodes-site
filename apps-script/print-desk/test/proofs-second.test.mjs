@@ -310,7 +310,7 @@ test('T5: the prompt names every setting the gate allows, and the usual slips', 
   const { system } = h.claude.requests[0].requests[0].params;
   const line = system.split('\n').find((l) => l.startsWith('- Allowed settings: '));
   for (const k of h.run('PROOF_ATTRS.join(" ")').split(' ')) assert.match(line, new RegExp(`[ "]${k}[",.;]`), k);
-  for (const slip of ['<?xml', 'version', 'class', 'stroke-dasharray', 'font-style', 'opacity', 'preserveAspectRatio', '#fff', 'sans-serif', '&amp;', 'commas in the viewBox']) assert.ok(system.includes(slip), slip);
+  for (const slip of ['<?xml', 'version', 'class', 'stroke-dasharray', 'font-style', 'opacity', 'preserveAspectRatio', '#fff', 'sans-serif', '&amp;', 'three decimals in the viewBox', 'stroke-width of 0']) assert.ok(system.includes(slip), slip);
   assert.ok(!/\{settings\}/.test(system));
 });
 
