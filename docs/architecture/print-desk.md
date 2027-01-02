@@ -111,7 +111,8 @@ The path is not a secret (the repo is public); the PIN and link keys are the con
 | `LIMIT_TICKETS_PER_DAY` / `LIMIT_UPLOAD_MB_PER_DAY` / `LIMIT_REPLIES_PER_DAY` | optional | defaults 15 / 100 / 100 |
 | `LIMIT_UPLOAD_STARTS_PER_DAY` | optional | default 80 (15 tickets × 4 files + 20 restarts); raise it with `LIMIT_TICKETS_PER_DAY`. Values above 200 are read as 200 (keeps I-START inside F4/F3) |
 | `LIMIT_REPLIES_PER_TICKET_PER_DAY` / `LIMIT_OWNER_MAILS_PER_DAY` | optional | defaults 10 / 15 |
-| `AI_KEY`, `PROOFS_OPEN`, `LIMIT_PROOF_SETS_PER_DAY` | **Brian only** for the key, through the Sheet's menu | AI proofs (§18.2, §18.6). Never logged, never returned |
+| `AI_KEY`, `PROOFS_OPEN`, `LIMIT_PROOF_SETS_PER_DAY`, `LIMIT_PROOF_SETS_PER_MONTH` | **Brian only**; the key and who may use it through the Sheet's menu | AI proofs (§18.2, §18.6). The key is never logged, never returned |
+| `PROOF_MONTH` | runtime | `{month, sets}`: this month's sets of AI drawings, beside `DAY_COUNTERS.proofSets`, written under the lock |
 
 ### 5.2 Sheet "Print Desk inbox"
 Code finds columns **by header name** (row 1) on every run, so columns may be moved but **never renamed**. A missing
@@ -563,7 +564,8 @@ All paths are in `apps-script/print-desk/src/`. "Lock" = the script lock (`withS
 | | `tickets.gs:actionSubmit_` | `tickets` += 1 inside `withScriptLock_` | Under the lock, so no lost update of `uploadBytes`/`uploadStarts` | |
 | | `tickets.gs:actionTicketReply_` | `replies` += 1 inside `withScriptLock_` | same | |
 | | `mail.gs:reserveOwnerMail_` | `ownerMails` += 1 inside `withScriptLock_` | same | |
-| | `proofs.gs:proofAsk_` | `proofSets` += 1 before the ask, −1 only after a 429 or 529, both under the lock | same; no clear answer stays counted | |
+| | `proofs.gs:proofAsk_` | `proofSets` += 1 before the ask, −1 only after a 429 or 529, both under the lock (`PROOF_MONTH` with it) | same; no clear answer stays counted | |
+| | `proofs_key.gs:makeTestTicket` | `tickets` += 1 inside `withScriptLock_`, by the same `newTicket_` as `submit` | same; no uploads | |
 | `uploads` rows | `uploads.gs:actionUploadStart_` | append `open` (after the fetch, outside the lock; `appendRow` is atomic) | ≤ 1 row per counted start | |
 | | `uploads.gs:findUploadRow_`, `receiveChunk_` | read; write `bytes_received`, `complete`, `drive_file_id` | I-STORE uses decoded `len`, not `size_declared`/`bytes_received` cells, so a Sheet edit can't widen it | |
 | | `uploads.gs:failUpload_` | write `failed`, delete URI property | Frees a live URI slot | Return `size_declared` to the caller for R5 (or set a flag in `accepted`) |
@@ -959,7 +961,8 @@ disposition and the task that owns each fix are in [`docs/tasks/print-desk.md`](
 
 ## 18. AI proofs (2027-01-02, [ADR 0003](../adr/0003-print-desk-ai-proofs.md))
 Someone without a file describes what they want, gets three drawings, and picks one, asks for a change (three rounds at most) or asks for
-Brian. **Off until the owner saves a key**; off, §1 to §17 describe the desk completely.
+Brian. **Off until the owner saves a key, and then for the owner's own tests only, until the owner opens it to everyone** (§18.6). Without a key, §1 to §17
+describe the desk completely.
 
 ### 18.1 Flow
 1. **Form.** "Draw me some ideas first" (on by default) shows only when `gate.unlock` said `ideas: true`, the kind is a new print or stickers/vinyl,
@@ -968,15 +971,18 @@ Brian. **Off until the owner saves a key**; off, §1 to §17 describe the desk c
    question, a link, a model, a desk that is off) ignores the field and is an ordinary ticket.
 3. **tick, step 7** (after the outbox): for each open ticket in `drawing`, first sets before change rounds, ask for the set if it wasn't asked yet, else look whether
    the batch ended, and then collect. Nothing new is asked while `DESK_OPEN` closes the desk. Nothing waits while Claude draws, so F2's 6 minutes and 90 minutes a day are not touched.
-4. A good set: three files in the ticket's folder; then, in one lock hold, three signed rows, the `proofs` email in the outbox, and last the state `waiting`. Every lock hold
-   here ends with `SpreadsheetApp.flush()`. Files are taken away again only when nothing can point at them.
+4. A good set: the three tabs it needs are opened first, then three files go in the ticket's folder (each with `xmlns`, and `width` and `height` in mm); then, in one lock hold, three signed rows, the `proofs` email in the outbox, and last the state `waiting`. Every lock hold
+   here ends with `SpreadsheetApp.flush()`. Files are taken away again only when nothing can point at them. A ticket whose step breaks (`PROOF_ERROR`) is left alone for an hour.
 5. The requester picks (`proof.pick`), changes (`proof.change`) or asks for Brian (`proof.person`).
 6. Approved: status `new` becomes `queued`, or `reviewing` for a 3D sketch, which still has to be modeled. Handed to Brian: `new` becomes `reviewing`. **Any other
    status is Brian's and stays.** The approved file is renamed `APPROVED idea r-n.svg`. The digest lists both under "Ready to make" and "Needs you".
+7. The digest marks a new ticket in `drawing` or `waiting` "AI ideas: nothing for you yet". Ideas without an answer for a week, or whose email failed for good, are one line under
+   "Needs you", once per set.
 
 ### 18.2 Data
-Script Properties: `AI_KEY` (only `saveAiKey` writes it, §18.6), `PROOFS_OPEN` (unset, blank or `true` = on; anything else is off),
-`LIMIT_PROOF_SETS_PER_DAY` (default 12, and 0 means none; counted in `DAY_COUNTERS.proofSets` under the lock before the ask, given back only after a 429 or 529).
+Script Properties: `AI_KEY` (only `saveAiKey` writes it, §18.6), `PROOFS_OPEN` (who may use ideas: unset, blank or `test` = the owner's
+tests only, `everyone`, and anything else is off), `LIMIT_PROOF_SETS_PER_DAY` (default 12) and `LIMIT_PROOF_SETS_PER_MONTH` (default 120). For both, 0 means none. They are counted under the
+lock before the ask, in `DAY_COUNTERS.proofSets` and `PROOF_MONTH`, and given back only after a 429 or 529. A full day waits for tomorrow; in a full month the ticket goes to Brian.
 
 Saving a key (or running setup with one saved) adds, to the right of the **`tickets` columns** of §5.2, all plain text:
 
@@ -988,7 +994,7 @@ Saving a key (or running setup with one saved) adds, to the right of the **`tick
 | `proof_why` | plain words for Brian: why it needs Brian |
 | `sys_proof_kind` | `sticker`, `flat` (vinyl, iron-on), `sketch` (3D), or `any` until Claude picked for "Not sure, you pick" |
 | `sys_proof_base`, `sys_proof_change` | what the current change round starts from, and the requester's words |
-| `sys_proof_batch`, `sys_proof_asked`, `sys_proof_since`, `sys_proof_tries` | the batch id, when it was asked, since when this set is wanted (epoch ms), tries so far |
+| `sys_proof_batch`, `sys_proof_asked`, `sys_proof_since`, `sys_proof_tries` | the batch id, when it was asked, since when this set is wanted, or once it is there since when it waits for an answer (epoch ms), tries so far |
 | `sys_proof_ids` | the last 20 client ids already handled |
 | `sys_proof_open` | `yes` when it went to Brian because something failed on our side: any idea shown so far can still be picked |
 
@@ -1019,26 +1025,33 @@ It reads the SVG as a string and allows only: eleven drawing tags, a fixed list 
 `cut`. No styles, scripts, links, images, references, comments, entities in settings or unknown entities in text. Only space, tab, CR and LF count as spaces (a browser takes the
 others for part of a name), and characters XML has no place for are refused, typed or as a code. The cut line must be a path, rect, circle or ellipse with no transform on or around
 it. Words off the sheet or under 1 mm are refused where no transform makes that hard to tell. It also holds the craft's limits: thinnest line, number of colors, exactly
-one cut line on a sticker. `proofMend` first thickens lines that are up to half too thin, and leaves anything over the length limit alone. A set with one bad drawing is a failed set.
+one cut line on a sticker. `proofMend` runs first and puts small slips right: it drops an `<?xml ...?>` first line, a `version` setting and fallback fonts behind a desk font, and thickens lines that are up to half
+too thin; anything over the length limit it leaves alone. What it returns still has to pass, and so does the finished file. A set with one bad drawing is a failed set, so the prompt names every allowed setting
+(from the same list the check uses) and the usual slips.
 
 ### 18.5 Page and email
 A drawing is an `<img>` with a `data:` address, which the CSP of §13 already allows; an image runs no scripts and loads nothing. The two desk fonts are text in `js/fonts.js`, fetched from
-the desk itself only for a ticket with ideas, and put inside the picture after the check. "Make this one" and "Ask Brian instead" each need a second click. Emails: `proofs` ("Three ideas are ready for
+the desk itself only for a ticket with ideas, and put inside the picture after the check. The same fonts, complete and under the same names, are in `apps-script/print-desk/fonts/` to install on
+the computer that prepares the cut (README, "Cutting an approved sticker, decal or iron-on"). "Make this one" and "Ask Brian instead" each need a second click. Emails: `proofs` ("Three ideas are ready for
 ticket #n.") and `proofs_person` ("Brian is taking ticket #n from here.", only when the requester didn't ask for it), fixed templates as in §9: no pictures, names or AI text. In Brian's digest every piece of AI text (a flag, a name, and all words in the approved drawing,
 also ones too pale or too covered to see) stands on a `>` line of its own under a label, shortened, with web and mail addresses taken out.
 
 ### 18.6 Asking Claude
-- **Key:** Print desk > AI ideas: key, on or off (`changeAiKey`, `saveAiKey`, `setAiIdeas` in `proofs_key.gs`), owner only like the PIN (§12.3). Never logged, returned or in the Sheet; the log
-  scrubber removes it by value.
+- **Key, and who can use it:** Print desk > AI ideas: key, and who can use them (`changeAiKey`, `saveAiKey`, `setAiIdeas` in `proofs_key.gs`), owner only like the PIN (§12.3). The key is never logged, returned or in the
+  Sheet; the log scrubber removes it by value. Saving it opens nothing: **Only me, for tests**, **Open to everyone** and **Switch off** are buttons of their own, and the box says which one holds.
+- **The owner's test:** Print desk > AI ideas: draw me a test (`drawTestIdeas`, `makeTestTicket`), owner only. One of three ready-made requests becomes a real ticket for `OWNER_EMAIL` through the same
+  code as `submit`. It skips only the rule of one ticket per address a day (and doesn't use that one up), and counts toward the day's tickets and the sets of the day and the month.
 - **Call:** `POST /v1/messages/batches` with one request, then `GET` the batch and its results on later ticks. The answer is held to a JSON schema. Model, effort and token limit are constants in
-  `proofs.gs`. Typed angle brackets are dropped, so a request can't close or open our tags.
+  `proofs.gs`. Typed angle brackets are dropped, so a request can't close or open our tags. `custom_id` is `ticket-<n>-set-<round>`, a label outside what Claude reads; an answer without the right one is
+  not taken, because the batch id is a Sheet cell and could be swapped. Each set that came back logs its output tokens (`PROOF_TOKENS`).
 - **Asked once:** the row is marked before the call. A run that dies in between asks again after an hour.
 - **What it is told to make** is the settled kind, not the title, which Brian may tidy. A change round waits until the drawing it starts from can be read.
-- **Failures:** 429 or 529 is a clear no: not counted, next tick asks again. No answer or another 5xx may have been taken and will be billed: it stays counted and is asked again after an
-  hour; only the try is given back. Another 4xx, or a 401 or 403 while collecting (key, credits): to Brian with the status. `max_tokens`, a broken or refused drawing, an errored or expired
+- **Failures:** 429 or 529 is a clear no: not counted, next tick asks again, one log line per spell. After four hours of 429 the ticket goes to Brian ("check the AI key and the credits"). No answer or another 5xx may have been taken and will be billed: it stays counted and is asked again after an
+  hour; only the try is given back. Another 4xx, or a 401 or 403 while collecting (key, credits): to Brian with the status. Any other 4xx while collecting is a failed try; a 429, a 5xx or no answer there is
+  looked for again on every tick and logged once per ticket and code. `max_tokens`, a broken or refused drawing, an errored or expired
   batch: one more try, then Brian. A refusal or a flag: Brian at once. Nothing for three days: Brian. None of this costs the requester a round, and whatever fails on our side
   leaves the earlier ideas open to pick.
-- **Switched off half way:** sets being drawn go to Brian, a new change goes to Brian, picking still works.
+- **Switched off half way:** sets being drawn go to Brian, a new change goes to Brian, picking still works. Back to "only me": what was started is finished, change rounds included.
 
 ### 18.7 Threats
 | Threat | Mitigation | Residual |
@@ -1047,6 +1060,6 @@ also ones too pale or too covered to see) stands on a `>` line of its own under 
 | Script or tracking in a drawing | the check, twice; shown as an image; CSP | |
 | Someone else's words or file on a page | signed rows; the link key decides the ticket | |
 | AI or requester words that pose as the desk's in Brian's digest | own labelled `>` lines, addresses removed, every word of the drawing shown | Brian still has to read them as such |
-| Running up cost | four sets a ticket, 12 a day, one ticket per address a day, token limit, the workspace's own monthly limit | within those limits a PIN holder can use up a day |
+| Running up cost | four sets a ticket, 12 a day, 120 a month, one ticket per address a day, token limit, the workspace's own monthly limit | within those limits a PIN holder can use up a day |
 | Key leak | owner-only dialog, Script Properties, scrubbed logs, tests with a fake key | edit access to the Sheet shares the script (§12.3) |
 | An idea nobody should make | Claude is told to flag logos, likenesses, hateful, sexual or weapon requests; Brian makes every job | judgment, not a wall |

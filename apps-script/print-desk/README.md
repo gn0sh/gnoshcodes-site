@@ -98,13 +98,35 @@ already runs the new code when setup updates the Sheet. The one-click setup scri
 People without a file can ask for three drawings, pick one, or ask for up to three rounds of changes. You see only what is ready to make or needs
 you, at the top of the digest. Design: `docs/architecture/print-desk.md` §18.
 1. In the Claude Console, make a **workspace** just for the desk and give it a **monthly limit**. Make an API key in that workspace.
-2. In the Sheet, click **Print desk > AI ideas: key, on or off**. Paste the key and click **Save key**. Wait for "Key saved."
-3. Send yourself a request from the form first. Look at the pictures before you tell anyone.
-- **Turn it off:** the same menu, **Turn ideas off**. The form stops offering ideas at once, and anything still being drawn comes to you.
+2. In the Sheet, click **Print desk > AI ideas: key, and who can use them**. Paste the key and click **Save key**. Visitors still see nothing: only you can
+   use it.
+3. Click **Print desk > AI ideas: draw me a test** and pick one of the three. It makes a real ticket for you, and the drawings come by email. Look at
+   them, pick one, ask for a change.
+4. Happy with what you see? Open the first box again and click **Open to everyone**.
+
+- **Turn it off:** the same box, **Switch off**. Anything still being drawn comes to you. **Only me, for tests** also hides it from visitors, but finishes
+  what they already asked for. The box always says how things stand.
 - **Never paste the key** into a chat, a cell, a doc or an email.
-- **"Check the AI key and the credits"** in the digest: the key was refused or the month's credits are used up. Requests still reach you as ordinary tickets.
-- An approved **sticker, vinyl or iron-on** is a drawing in millimeters, in the ticket's folder, named `APPROVED idea ...svg`. Its words still have to be turned into outlines with
-  the desk fonts before cutting. An approved **3D print** is only a sketch.
+- **Limits:** 12 sets of three drawings a day and 120 a month, your tests included. To change them, set `LIMIT_PROOF_SETS_PER_DAY` or
+  `LIMIT_PROOF_SETS_PER_MONTH` in Script properties; `0` means none. What each set used is in the `log` tab (`PROOF_TOKENS`).
+- **In the digest:** "AI ideas: nothing for you yet" means the AI or the requester is busy with it. "Check the AI key and the credits" means the key was refused
+  or its limit is reached; requests still reach you as ordinary tickets.
+
+### Cutting an approved sticker, decal or iron-on
+The drawing is in the ticket's folder, named `APPROVED idea ...svg`, at its real size in millimeters. Its words are still typed letters, so turn them into shapes
+first. These steps are for Inkscape, which is free.
+1. **Once per computer:** install the two fonts, **Desk Tall** and **Desk Round**. They are in [`fonts/`](fonts/) in this folder: download both `.ttf` files,
+   double-click each and click **Install**.
+2. Open the APPROVED file in Inkscape. If the words look different from the ticket page, the fonts aren't installed yet.
+3. Click **Edit > Select All**, then **Path > Object to Path**. Now the words are shapes.
+4. What comes next depends on what it is:
+   - **Sticker:** print the whole picture. Only the shape with the id `cut` is for the blade: the white one behind everything else.
+   - **Vinyl and iron-on:** pieces of one color may overlap, and the blade would cut through them. Select all pieces of one color, click **Path > Union**, and
+     **compare with the ticket page**: Inkscape can fill in a hole there. If it did, press Ctrl+Z and leave those pieces as they were. Do this for each color.
+   - **Iron-on:** also click **Object > Flip Horizontal**, because it is cut from the back.
+5. Click **File > Save As**, choose **Plain SVG** and a new name, and open that file in your cutting program. Check the width there against the size on the ticket.
+
+An approved **3D print** is only a sketch: it still needs a real model.
 
 ## Pausing or stopping the desk
 - **Pause:** Project Settings > Script properties > **Edit script properties** > **Add script property**, type
