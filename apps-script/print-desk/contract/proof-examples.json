@@ -1,0 +1,874 @@
+{
+  "notes": "AI ideas (architecture §18.3). Only a desk whose owner saved a key answers these. Made by test/proof-contract.test.mjs.",
+  "examples": [
+    {
+      "id": "gate.unlock/OK-ideas",
+      "action": "gate.unlock",
+      "request": {
+        "v": 1,
+        "action": "gate.unlock",
+        "pin": "test-pin-000000",
+        "hp": ""
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "session": "v1.eyJzaWQiOiJmYWtlIn0.ZmFrZS1zaWc",
+          "expiresAt": "2027-01-02T18:00:00Z",
+          "chunkSize": 4194304,
+          "limits": {
+            "modelMaxBytes": 26214400,
+            "photoMaxBytes": 2621440,
+            "maxPhotos": 3,
+            "noteMax": 2000
+          },
+          "ideas": true
+        }
+      },
+      "stub": {}
+    },
+    {
+      "id": "submit/OK-ideas",
+      "action": "submit",
+      "request": {
+        "v": 1,
+        "action": "submit",
+        "request": {
+          "kind": "other",
+          "title": "Sticker: Library cat",
+          "modelLink": "",
+          "size": "about 3 inches",
+          "colors": [
+            "any"
+          ],
+          "notes": "A sleepy orange cat on library books.",
+          "ideas": true,
+          "quantity": 1,
+          "colorNote": "",
+          "needBy": "",
+          "name": "Pat",
+          "email": "pat@example.com"
+        }
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 1101,
+          "url": "https://gnoshcodes.com/desk-SLUG/ticket.html#1101.AbCdEfGhIjKlMnOpQrSt_-",
+          "emailed": true,
+          "replayed": false,
+          "ideas": true
+        }
+      },
+      "stub": {}
+    },
+    {
+      "id": "ticket.get/OK-ideas-drawing",
+      "action": "ticket.get",
+      "request": {
+        "v": 1,
+        "action": "ticket.get",
+        "ticket": 2101,
+        "key": "AbCdEfGhIjKlMnOpQrSt_-"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 2101,
+          "title": "Sticker: Library cat",
+          "kind": "other",
+          "status": "new",
+          "statusChangedAt": "2027-01-02T18:00:00Z",
+          "createdAt": "2027-01-02T18:00:00Z",
+          "needBy": "2026-12-20",
+          "quantity": 2,
+          "colors": [
+            "any"
+          ],
+          "colorNote": "",
+          "size": "about 3 inches",
+          "modelLink": null,
+          "notes": "A sleepy orange cat on library books.",
+          "name": "Pat",
+          "emailMasked": "p***@example.com",
+          "readyNote": null,
+          "filamentCost": null,
+          "files": [],
+          "filesRemoved": false,
+          "canReply": true,
+          "messages": [],
+          "proofs": {
+            "state": "drawing",
+            "kind": "sticker",
+            "round": 1,
+            "changesLeft": 3,
+            "pick": null,
+            "canPick": false,
+            "closed": false,
+            "sets": []
+          }
+        }
+      },
+      "stub": {
+        "when": {
+          "ticket": 2101
+        }
+      }
+    },
+    {
+      "id": "ticket.get/OK-ideas-waiting",
+      "action": "ticket.get",
+      "request": {
+        "v": 1,
+        "action": "ticket.get",
+        "ticket": 2102,
+        "key": "AbCdEfGhIjKlMnOpQrSt_-"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 2102,
+          "title": "Sticker: Library cat",
+          "kind": "other",
+          "status": "new",
+          "statusChangedAt": "2027-01-02T18:00:00Z",
+          "createdAt": "2027-01-02T18:00:00Z",
+          "needBy": "2026-12-20",
+          "quantity": 2,
+          "colors": [
+            "any"
+          ],
+          "colorNote": "",
+          "size": "about 3 inches",
+          "modelLink": null,
+          "notes": "A sleepy orange cat on library books.",
+          "name": "Pat",
+          "emailMasked": "p***@example.com",
+          "readyNote": null,
+          "filamentCost": null,
+          "files": [],
+          "filesRemoved": false,
+          "canReply": true,
+          "messages": [],
+          "proofs": {
+            "state": "waiting",
+            "kind": "sticker",
+            "round": 1,
+            "changesLeft": 3,
+            "pick": null,
+            "canPick": true,
+            "closed": false,
+            "sets": [
+              {
+                "round": 1,
+                "ideas": [
+                  {
+                    "id": "1.1",
+                    "name": "Round Shelf Badge",
+                    "note": "A bright round sticker with the cat napping on a bookshelf and the words above and below.",
+                    "size": "76 x 76",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "1.2",
+                    "name": "Words On Spines",
+                    "note": "Cut around the outline of a big cat in reading glasses, with the words printed as the book titles.",
+                    "size": "76 x 69",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "1.3",
+                    "name": "Moonlit Window",
+                    "note": "A tall arched night scene with a small cat on a teetering stack and the whisper written on the moon.",
+                    "size": "58 x 76",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "stub": {
+        "when": {
+          "ticket": 2102
+        }
+      }
+    },
+    {
+      "id": "proof.pick/VALIDATION",
+      "action": "proof.pick",
+      "request": {
+        "v": 1,
+        "action": "proof.pick",
+        "ticket": 2102,
+        "key": "AbCdEfGhIjKlMnOpQrSt_-",
+        "clientMsgId": "3f2b8c1e-6a4d-4e2f-9b7a-1c0d2e3f4a5b",
+        "hp": ""
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "fields": {
+            "pick": "required"
+          },
+          "code": "VALIDATION",
+          "message": "Please check the marked fields."
+        }
+      },
+      "stub": {}
+    },
+    {
+      "id": "proof.change/VALIDATION",
+      "action": "proof.change",
+      "request": {
+        "v": 1,
+        "action": "proof.change",
+        "ticket": 2102,
+        "key": "AbCdEfGhIjKlMnOpQrSt_-",
+        "clientMsgId": "3f2b8c1e-6a4d-4e2f-9b7a-1c0d2e3f4a5b",
+        "hp": "",
+        "pick": "1.1",
+        "body": ""
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "fields": {
+            "body": "required"
+          },
+          "code": "VALIDATION",
+          "message": "Please check the marked fields."
+        }
+      },
+      "stub": {}
+    },
+    {
+      "id": "proof.change/OK",
+      "action": "proof.change",
+      "request": {
+        "v": 1,
+        "action": "proof.change",
+        "ticket": 2102,
+        "key": "AbCdEfGhIjKlMnOpQrSt_-",
+        "clientMsgId": "3f2b8c1e-6a4d-4e2f-9b7a-1c0d2e3f4a5b",
+        "hp": "",
+        "pick": "1.2",
+        "body": "Gray cat, please"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 2102,
+          "title": "Sticker: Library cat",
+          "kind": "other",
+          "status": "new",
+          "statusChangedAt": "2027-01-02T18:00:00Z",
+          "createdAt": "2027-01-02T18:00:00Z",
+          "needBy": "2026-12-20",
+          "quantity": 2,
+          "colors": [
+            "any"
+          ],
+          "colorNote": "",
+          "size": "about 3 inches",
+          "modelLink": null,
+          "notes": "A sleepy orange cat on library books.",
+          "name": "Pat",
+          "emailMasked": "p***@example.com",
+          "readyNote": null,
+          "filamentCost": null,
+          "files": [],
+          "filesRemoved": false,
+          "canReply": true,
+          "messages": [
+            {
+              "id": "3f2b8c1e-6a4d-4e2f-9b7a-1c0d2e3f4a5b",
+              "author": "requester",
+              "body": "Change to \"Words On Spines\": Gray cat, please",
+              "at": "2027-01-02T18:00:00Z"
+            }
+          ],
+          "proofs": {
+            "state": "drawing",
+            "kind": "sticker",
+            "round": 2,
+            "changesLeft": 2,
+            "pick": null,
+            "canPick": false,
+            "closed": false,
+            "sets": [
+              {
+                "round": 1,
+                "ideas": [
+                  {
+                    "id": "1.1",
+                    "name": "Round Shelf Badge",
+                    "note": "A bright round sticker with the cat napping on a bookshelf and the words above and below.",
+                    "size": "76 x 76",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "1.2",
+                    "name": "Words On Spines",
+                    "note": "Cut around the outline of a big cat in reading glasses, with the words printed as the book titles.",
+                    "size": "76 x 69",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "1.3",
+                    "name": "Moonlit Window",
+                    "note": "A tall arched night scene with a small cat on a teetering stack and the whisper written on the moon.",
+                    "size": "58 x 76",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  }
+                ]
+              }
+            ]
+          },
+          "applied": true
+        }
+      },
+      "stub": {
+        "default": true
+      }
+    },
+    {
+      "id": "ticket.get/OK-ideas-round-2",
+      "action": "ticket.get",
+      "request": {
+        "v": 1,
+        "action": "ticket.get",
+        "ticket": 2106,
+        "key": "AbCdEfGhIjKlMnOpQrSt_-"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 2106,
+          "title": "Sticker: Library cat",
+          "kind": "other",
+          "status": "new",
+          "statusChangedAt": "2027-01-02T18:00:00Z",
+          "createdAt": "2027-01-02T18:00:00Z",
+          "needBy": "2026-12-20",
+          "quantity": 2,
+          "colors": [
+            "any"
+          ],
+          "colorNote": "",
+          "size": "about 3 inches",
+          "modelLink": null,
+          "notes": "A sleepy orange cat on library books.",
+          "name": "Pat",
+          "emailMasked": "p***@example.com",
+          "readyNote": null,
+          "filamentCost": null,
+          "files": [],
+          "filesRemoved": false,
+          "canReply": true,
+          "messages": [
+            {
+              "id": "3f2b8c1e-6a4d-4e2f-9b7a-1c0d2e3f4a5b",
+              "author": "requester",
+              "body": "Change to \"Words On Spines\": Gray cat, please",
+              "at": "2027-01-02T18:00:00Z"
+            }
+          ],
+          "proofs": {
+            "state": "waiting",
+            "kind": "sticker",
+            "round": 2,
+            "changesLeft": 2,
+            "pick": null,
+            "canPick": true,
+            "closed": false,
+            "sets": [
+              {
+                "round": 1,
+                "ideas": [
+                  {
+                    "id": "1.1",
+                    "name": "Round Shelf Badge",
+                    "note": "A bright round sticker with the cat napping on a bookshelf and the words above and below.",
+                    "size": "76 x 76",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "1.2",
+                    "name": "Words On Spines",
+                    "note": "Cut around the outline of a big cat in reading glasses, with the words printed as the book titles.",
+                    "size": "76 x 69",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "1.3",
+                    "name": "Moonlit Window",
+                    "note": "A tall arched night scene with a small cat on a teetering stack and the whisper written on the moon.",
+                    "size": "58 x 76",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  }
+                ]
+              },
+              {
+                "round": 2,
+                "ideas": [
+                  {
+                    "id": "2.1",
+                    "name": "Mug By The Stack",
+                    "note": "Closest to the one you picked: same pose and soft stripes, with a mug of tea standing to the right of the books.",
+                    "size": "76 x 64",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "2.2",
+                    "name": "Tail Around The Cup",
+                    "note": "The cat is solid gray and turned around, with its tail curled around the teacup and its white paws hanging over the top book.",
+                    "size": "76 x 64",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "2.3",
+                    "name": "One Big Purple Book",
+                    "note": "A rounded square with a colored background, the cat facing you, and both lines on one extra-big purple book.",
+                    "size": "76 x 76",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "stub": {
+        "when": {
+          "ticket": 2106
+        }
+      }
+    },
+    {
+      "id": "proof.pick/OK",
+      "action": "proof.pick",
+      "request": {
+        "v": 1,
+        "action": "proof.pick",
+        "ticket": 2102,
+        "key": "AbCdEfGhIjKlMnOpQrSt_-",
+        "clientMsgId": "3f2b8c1e-6a4d-4e2f-9b7a-1c0d2e3f4a5b",
+        "hp": "",
+        "pick": "1.2"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 2102,
+          "title": "Sticker: Library cat",
+          "kind": "other",
+          "status": "queued",
+          "statusChangedAt": "2027-01-02T18:00:00Z",
+          "createdAt": "2027-01-02T18:00:00Z",
+          "needBy": "2026-12-20",
+          "quantity": 2,
+          "colors": [
+            "any"
+          ],
+          "colorNote": "",
+          "size": "about 3 inches",
+          "modelLink": null,
+          "notes": "A sleepy orange cat on library books.",
+          "name": "Pat",
+          "emailMasked": "p***@example.com",
+          "readyNote": null,
+          "filamentCost": null,
+          "files": [],
+          "filesRemoved": false,
+          "canReply": true,
+          "messages": [],
+          "proofs": {
+            "state": "approved",
+            "kind": "sticker",
+            "round": 1,
+            "changesLeft": 3,
+            "pick": "1.2",
+            "canPick": false,
+            "closed": false,
+            "sets": [
+              {
+                "round": 1,
+                "ideas": [
+                  {
+                    "id": "1.1",
+                    "name": "Round Shelf Badge",
+                    "note": "A bright round sticker with the cat napping on a bookshelf and the words above and below.",
+                    "size": "76 x 76",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "1.2",
+                    "name": "Words On Spines",
+                    "note": "Cut around the outline of a big cat in reading glasses, with the words printed as the book titles.",
+                    "size": "76 x 69",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "1.3",
+                    "name": "Moonlit Window",
+                    "note": "A tall arched night scene with a small cat on a teetering stack and the whisper written on the moon.",
+                    "size": "58 x 76",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  }
+                ]
+              }
+            ]
+          },
+          "applied": true
+        }
+      },
+      "stub": {
+        "default": true
+      }
+    },
+    {
+      "id": "ticket.get/OK-ideas-approved",
+      "action": "ticket.get",
+      "request": {
+        "v": 1,
+        "action": "ticket.get",
+        "ticket": 2103,
+        "key": "AbCdEfGhIjKlMnOpQrSt_-"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 2103,
+          "title": "Sticker: Library cat",
+          "kind": "other",
+          "status": "queued",
+          "statusChangedAt": "2027-01-02T18:00:00Z",
+          "createdAt": "2027-01-02T18:00:00Z",
+          "needBy": "2026-12-20",
+          "quantity": 2,
+          "colors": [
+            "any"
+          ],
+          "colorNote": "",
+          "size": "about 3 inches",
+          "modelLink": null,
+          "notes": "A sleepy orange cat on library books.",
+          "name": "Pat",
+          "emailMasked": "p***@example.com",
+          "readyNote": null,
+          "filamentCost": null,
+          "files": [],
+          "filesRemoved": false,
+          "canReply": true,
+          "messages": [],
+          "proofs": {
+            "state": "approved",
+            "kind": "sticker",
+            "round": 1,
+            "changesLeft": 3,
+            "pick": "1.2",
+            "canPick": false,
+            "closed": false,
+            "sets": [
+              {
+                "round": 1,
+                "ideas": [
+                  {
+                    "id": "1.1",
+                    "name": "Round Shelf Badge",
+                    "note": "A bright round sticker with the cat napping on a bookshelf and the words above and below.",
+                    "size": "76 x 76",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "1.2",
+                    "name": "Words On Spines",
+                    "note": "Cut around the outline of a big cat in reading glasses, with the words printed as the book titles.",
+                    "size": "76 x 69",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "1.3",
+                    "name": "Moonlit Window",
+                    "note": "A tall arched night scene with a small cat on a teetering stack and the whisper written on the moon.",
+                    "size": "58 x 76",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "stub": {
+        "when": {
+          "ticket": 2103
+        }
+      }
+    },
+    {
+      "id": "proof.person/OK",
+      "action": "proof.person",
+      "request": {
+        "v": 1,
+        "action": "proof.person",
+        "ticket": 2102,
+        "key": "AbCdEfGhIjKlMnOpQrSt_-",
+        "clientMsgId": "3f2b8c1e-6a4d-4e2f-9b7a-1c0d2e3f4a5b",
+        "hp": ""
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 2102,
+          "title": "Sticker: Library cat",
+          "kind": "other",
+          "status": "reviewing",
+          "statusChangedAt": "2027-01-02T18:00:00Z",
+          "createdAt": "2027-01-02T18:00:00Z",
+          "needBy": "2026-12-20",
+          "quantity": 2,
+          "colors": [
+            "any"
+          ],
+          "colorNote": "",
+          "size": "about 3 inches",
+          "modelLink": null,
+          "notes": "A sleepy orange cat on library books.",
+          "name": "Pat",
+          "emailMasked": "p***@example.com",
+          "readyNote": null,
+          "filamentCost": null,
+          "files": [],
+          "filesRemoved": false,
+          "canReply": true,
+          "messages": [],
+          "proofs": {
+            "state": "person",
+            "kind": "sticker",
+            "round": 1,
+            "changesLeft": 3,
+            "pick": null,
+            "canPick": false,
+            "closed": false,
+            "sets": [
+              {
+                "round": 1,
+                "ideas": [
+                  {
+                    "id": "1.1",
+                    "name": "Round Shelf Badge",
+                    "note": "A bright round sticker with the cat napping on a bookshelf and the words above and below.",
+                    "size": "76 x 76",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "1.2",
+                    "name": "Words On Spines",
+                    "note": "Cut around the outline of a big cat in reading glasses, with the words printed as the book titles.",
+                    "size": "76 x 69",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "1.3",
+                    "name": "Moonlit Window",
+                    "note": "A tall arched night scene with a small cat on a teetering stack and the whisper written on the moon.",
+                    "size": "58 x 76",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  }
+                ]
+              }
+            ]
+          },
+          "applied": true
+        }
+      },
+      "stub": {
+        "default": true
+      }
+    },
+    {
+      "id": "ticket.get/OK-ideas-person",
+      "action": "ticket.get",
+      "request": {
+        "v": 1,
+        "action": "ticket.get",
+        "ticket": 2104,
+        "key": "AbCdEfGhIjKlMnOpQrSt_-"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 2104,
+          "title": "Sticker: Library cat",
+          "kind": "other",
+          "status": "reviewing",
+          "statusChangedAt": "2027-01-02T18:00:00Z",
+          "createdAt": "2027-01-02T18:00:00Z",
+          "needBy": "2026-12-20",
+          "quantity": 2,
+          "colors": [
+            "any"
+          ],
+          "colorNote": "",
+          "size": "about 3 inches",
+          "modelLink": null,
+          "notes": "A sleepy orange cat on library books.",
+          "name": "Pat",
+          "emailMasked": "p***@example.com",
+          "readyNote": null,
+          "filamentCost": null,
+          "files": [],
+          "filesRemoved": false,
+          "canReply": true,
+          "messages": [],
+          "proofs": {
+            "state": "person",
+            "kind": "sticker",
+            "round": 1,
+            "changesLeft": 3,
+            "pick": null,
+            "canPick": false,
+            "closed": false,
+            "sets": [
+              {
+                "round": 1,
+                "ideas": [
+                  {
+                    "id": "1.1",
+                    "name": "Round Shelf Badge",
+                    "note": "A bright round sticker with the cat napping on a bookshelf and the words above and below.",
+                    "size": "76 x 76",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "1.2",
+                    "name": "Words On Spines",
+                    "note": "Cut around the outline of a big cat in reading glasses, with the words printed as the book titles.",
+                    "size": "76 x 69",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  },
+                  {
+                    "id": "1.3",
+                    "name": "Moonlit Window",
+                    "note": "A tall arched night scene with a small cat on a teetering stack and the whisper written on the moon.",
+                    "size": "58 x 76",
+                    "svg": "<svg viewBox=\"0 0 76 76\"><circle id=\"cut\" cx=\"38\" cy=\"38\" r=\"37\" fill=\"#ffffff\"/><circle cx=\"38\" cy=\"38\" r=\"33\" fill=\"#e8702a\"/></svg>"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "stub": {
+        "when": {
+          "ticket": 2104
+        }
+      }
+    },
+    {
+      "id": "ticket.get/OK-ideas-sketch",
+      "action": "ticket.get",
+      "request": {
+        "v": 1,
+        "action": "ticket.get",
+        "ticket": 2105,
+        "key": "AbCdEfGhIjKlMnOpQrSt_-"
+      },
+      "response": {
+        "ok": true,
+        "data": {
+          "ticket": 2105,
+          "title": "Key hook",
+          "kind": "new print",
+          "status": "new",
+          "statusChangedAt": "2027-01-02T18:00:00Z",
+          "createdAt": "2027-01-02T18:00:00Z",
+          "needBy": "2026-12-20",
+          "quantity": 2,
+          "colors": [
+            "blue"
+          ],
+          "colorNote": "",
+          "size": "6 inches",
+          "modelLink": null,
+          "notes": "An octopus wall hook for keys.",
+          "name": "Pat",
+          "emailMasked": "p***@example.com",
+          "readyNote": null,
+          "filamentCost": null,
+          "files": [],
+          "filesRemoved": false,
+          "canReply": true,
+          "messages": [],
+          "proofs": {
+            "state": "waiting",
+            "kind": "sketch",
+            "round": 1,
+            "changesLeft": 3,
+            "pick": null,
+            "canPick": true,
+            "closed": false,
+            "sets": [
+              {
+                "round": 1,
+                "ideas": [
+                  {
+                    "id": "1.1",
+                    "name": "Curly Arms",
+                    "note": "The octopus is the whole hook, with eight arms fanning out and curling up at the tips to catch a key ring each.",
+                    "size": "190 x 206",
+                    "svg": "<svg viewBox=\"0 0 150 150\"><circle cx=\"75\" cy=\"75\" r=\"60\" fill=\"#1e5bb8\"/></svg>"
+                  },
+                  {
+                    "id": "1.2",
+                    "name": "Sleepy Row",
+                    "note": "A low, wide bar that screws on at each end, with a sleepy octopus in the middle and its eight arms hanging in one even row.",
+                    "size": "200 x 176",
+                    "svg": "<svg viewBox=\"0 0 150 150\"><circle cx=\"75\" cy=\"75\" r=\"60\" fill=\"#1e5bb8\"/></svg>"
+                  },
+                  {
+                    "id": "1.3",
+                    "name": "Porthole Peek",
+                    "note": "A round ship's window with the octopus popping out of it and its arms spilling over the rim to hold the keys.",
+                    "size": "182 x 210",
+                    "svg": "<svg viewBox=\"0 0 150 150\"><circle cx=\"75\" cy=\"75\" r=\"60\" fill=\"#1e5bb8\"/></svg>"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "stub": {
+        "when": {
+          "ticket": 2105
+        }
+      }
+    },
+    {
+      "id": "proof.pick/TICKET_NOT_FOUND",
+      "action": "proof.pick",
+      "request": {
+        "v": 1,
+        "action": "proof.pick",
+        "ticket": 1101,
+        "key": "BBBBBBBBBBBBBBBBBBBBBB",
+        "clientMsgId": "3f2b8c1e-6a4d-4e2f-9b7a-1c0d2e3f4a5b",
+        "hp": "",
+        "pick": "1.1"
+      },
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "TICKET_NOT_FOUND",
+          "message": "We couldn't find that ticket. Check the link."
+        }
+      },
+      "stub": {}
+    }
+  ]
+}

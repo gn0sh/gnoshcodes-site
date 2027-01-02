@@ -140,7 +140,7 @@ export function normalizeRequest(raw) {
 }
 
 // Returns { ok, fields } where fields maps a request field name to a §6.2 reason code.
-// ctx: { today: "yyyy-mm-dd", modelUploads: number, photoUploads: number }
+// ctx: { today: "yyyy-mm-dd", modelUploads: number, photoUploads: number, ideas: true when AI ideas are asked for }
 export function validateRequest(req, ctx = {}) {
   const f = {};
   const today = ctx.today || todayInChicago();
@@ -179,6 +179,7 @@ export function validateRequest(req, ctx = {}) {
   }
 
   if (req.notes.length > LIMITS.notes) f.notes = "too_long";
+  else if (ctx.ideas && !req.notes) f.notes = "required"; // the description takes the place of the model (§18.1)
 
   if (!req.name) f.name = "required";
   else if (req.name.length > LIMITS.name) f.name = "too_long";
@@ -187,7 +188,7 @@ export function validateRequest(req, ctx = {}) {
   else if (req.email.length > LIMITS.email) f.email = "too_long";
   else if (/[\r\n]/.test(req.email) || !EMAIL_RE.test(req.email)) f.email = "invalid";
 
-  if (req.kind === "new print" && !req.modelLink && models < 1 && !f.modelLink) f.modelLink = "required";
+  if (req.kind === "new print" && !req.modelLink && models < 1 && !f.modelLink && !ctx.ideas) f.modelLink = "required";
   if (models > LIMITS.maxModels) f.model = "out_of_range";
   if (photos > LIMITS.maxPhotos) f.photos = "out_of_range";
 
@@ -226,7 +227,7 @@ const FIELD_TEXT = {
     invalid: "Enter a real date.",
     out_of_range: "Pick a date from today to one year from now.",
   },
-  notes: { too_long: "Keep the notes to 2,000 characters or fewer." },
+  notes: { required: "Describe what you want, so there is something to draw.", too_long: "Keep the notes to 2,000 characters or fewer." },
   name: { required: "Enter your name.", too_long: "Keep your name to 80 characters or fewer." },
   email: {
     required: "Enter your email so we can send you the ticket link.",

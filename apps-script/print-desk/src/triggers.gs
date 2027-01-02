@@ -1,7 +1,7 @@
 /**
  * Trigger entry points (§11, §11.2). setup() installs them.
  * - tick: every 5 minutes. Steps 1-6 of §11: status diff, new links, desk replies, file-move retries, owner digest,
- *   outbox. Stops starting new work after 4 minutes; one run at a time (TICK_RUNNING_AT claim).
+ *   outbox; then AI proofs (§18, proofs.gs). Stops starting new work after 4 minutes; one run at a time (TICK_RUNNING_AT claim).
  * - daily: 03:00 America/Chicago (daily.gs).
  * - onOwnerEdit: installable on-edit trigger. Signs the owner text Brian types in the Sheets UI (§11.2). The
  *   Lead's connector writes through the Sheets API, which never fires triggers (F11), so its text stays unsigned.
@@ -15,6 +15,7 @@ const TICK_STEPS_ = [
   ['attach', tickAttachRetries_],
   ['digest', tickDigest_],
   ['outbox', tickOutbox_],
+  ['proofs', tickProofs_],
 ];
 
 function tick() {

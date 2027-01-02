@@ -1,7 +1,8 @@
 // Ticket page (architecture §6.1 ticket.get / ticket.reply, §10 link format).
 // Everything the server sends is rendered with textContent; links only when they are https.
 import { call } from "./api.js";
-import { STATUS_PATH, STATUS_SIDE, kindLabel, LIMITS, validateReply } from "./validate.js";
+import { STATUS_PATH, STATUS_SIDE, kindLabel, LIMITS, validateReply, clean } from "./validate.js";
+import { renderProofs, CHANGE_MAX } from "./proofs.js";
 
 // The filament row text, exactly as AC-10 words it. Do not edit without changing the spec.
 export const FILAMENT_TEXT = "for educational purposes only - gnoshcodes doesn't charge for 3D prints";
@@ -129,7 +130,8 @@ export function renderMessage(m, doc) {
 }
 
 // Builds the ticket view (without the reply box, which is static in the page). Returns a detached element.
-export function renderTicket(t, doc) {
+// fonts: the fonts.js module, needed only for a ticket with AI ideas.
+export function renderTicket(t, doc, fonts = null) {
   const root = h(doc, "div", { class: "ticket" });
   const model = stepperModel(str(t.status).toLowerCase());
 
@@ -147,6 +149,9 @@ export function renderTicket(t, doc) {
     if (t.readyNote) banner.append(h(doc, "p", { class: "ready-note" }, str(t.readyNote)));
     root.append(banner);
   }
+
+  const proofs = renderProofs(t.proofs, doc, fonts);
+  if (proofs) root.append(proofs);
 
   const statusSec = h(doc, "section", { class: "card", "aria-labelledby": "status-h" });
   statusSec.append(h(doc, "h2", { id: "status-h" }, "Status: " + STATUS_LABELS[model.status]));
@@ -231,6 +236,20 @@ export function replyErrorText(error) {
   }
 }
 
+// Words for a click that changed nothing: the ticket was closed, or another tab was faster. moved: their text went to the reply box.
+export function notAppliedText(moved) {
+  return "That wasn't sent: this ticket changed in the meantime. Here is how it is now." + (moved ? " Your words are in the reply box below, if you still want to send them." : "");
+}
+
+// Words for an error from one of the three idea buttons.
+export function proofErrorText(error) {
+  const fields = (error && error.code === "VALIDATION" && error.fields) || {};
+  if (fields.body === "too_long") return "Keep it to 1,000 characters or fewer.";
+  if (fields.body) return "Tell us what should change.";
+  if (fields.pick) return "Choose which one is closest.";
+  return error && error.code === "VALIDATION" ? "Something went wrong. Please try again." : replyErrorText(error);
+}
+
 export function newMsgId() {
   if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
   const b = new Uint8Array(16);
@@ -306,17 +325,142 @@ function init() {
       status.textContent = replyErrorText(res.error);
       return;
     }
-    const t = res.data;
+    await show(res.data);
+    if (announce) status.textContent = "Ticket updated.";
+  }
+
+  let fonts = null; // the two desk fonts, fetched only for a ticket with ideas
+  async function show(t) {
+    if (t.proofs && !fonts) {
+      try {
+        fonts = await import("./fonts.js");
+      } catch {
+        fonts = null; // the pictures still show, with plain letters
+      }
+    }
+    const draft = readDraft();
     stateBox.hidden = true;
     view.textContent = "";
-    view.append(renderTicket(t, document));
+    view.append(renderTicket(t, document, fonts));
     view.hidden = false;
     refreshBtn.hidden = false;
     title.textContent = "Ticket #" + t.ticket;
     document.title = "Ticket #" + t.ticket + " · Print desk";
     setReplyOpen(t.canReply !== false);
-    if (announce) status.textContent = "Ticket updated.";
+    writeDraft(draft);
   }
+
+  // ---- AI ideas (§18.5) ----
+  let acting = false;
+  const actIds = {}; // one clientMsgId per choice, kept until the answer lands, so a resend never counts twice
+
+  // A change someone is typing survives "Check for updates".
+  function readDraft() {
+    const box = $("f-change");
+    if (!box || $("change-form").hidden) return null;
+    const base = view.querySelector('input[name="base"]:checked');
+    return { text: box.value, base: base ? base.value : "" };
+  }
+  function writeDraft(d) {
+    if (!d || !$("change-form")) return;
+    openChange(true);
+    $("f-change").value = d.text;
+    view.querySelectorAll('input[name="base"]').forEach((r) => {
+      r.checked = r.value === d.base;
+    });
+  }
+  function openChange(on) {
+    $("change-form").hidden = !on;
+    $("change-open").setAttribute("aria-expanded", on ? "true" : "false");
+  }
+  function proofsError(text) {
+    const n = $("proofs-error");
+    n.textContent = text;
+    n.hidden = !text;
+    if (text) n.focus();
+  }
+  function fieldError(id, text) {
+    $(id).textContent = text;
+    $(id).hidden = !text;
+  }
+
+  async function act(action, fields, done) {
+    if (acting || !ref) return;
+    acting = true;
+    const idKey = action + JSON.stringify(fields);
+    if (!actIds[idKey]) actIds[idKey] = newMsgId();
+    const buttons = Array.from(view.querySelectorAll("#proofs button"));
+    buttons.forEach((b) => b.setAttribute("aria-disabled", "true"));
+    proofsError("");
+    status.textContent = "Sending…";
+    const res = await call(action, { ticket: ref.ticket, key: ref.key, clientMsgId: actIds[idKey], hp: "", ...fields });
+    acting = false;
+    status.textContent = "";
+    if (!res.ok) {
+      buttons.forEach((b) => b.removeAttribute("aria-disabled"));
+      if (res.error.code === "TICKET_NOT_FOUND") return notFound();
+      return proofsError(proofErrorText(res.error));
+    }
+    delete actIds[idKey];
+    // Say "done" only when this click is the reason (the server tells). Otherwise what they typed stays theirs.
+    const applied = res.data.applied === true;
+    if (applied && $("change-form")) openChange(false);
+    await show(res.data);
+    if (!applied) {
+      const moved = !!fields.body && !$("change-form") && !replyForm.hidden && !replyBox.value;
+      if (moved) {
+        replyBox.value = fields.body;
+        updateCount();
+      }
+      return proofsError(notAppliedText(moved));
+    }
+    $("proofs-h").focus();
+    status.textContent = done(res.data.proofs);
+  }
+
+  view.addEventListener("click", (ev) => {
+    const b = ev.target.closest ? ev.target.closest("button[data-act]") : null;
+    if (!b || acting) return;
+    const box = b.closest("[data-idea], .ask");
+    const sure = box && box.querySelector(".sure");
+    switch (b.getAttribute("data-act")) {
+      case "ask-pick":
+      case "ask-person":
+        view.querySelectorAll(".sure").forEach((n) => (n.hidden = n !== sure));
+        sure.querySelector("button").focus();
+        break;
+      case "not-yet":
+        sure.hidden = true;
+        box.querySelector("button").focus();
+        break;
+      case "pick":
+        act("proof.pick", { pick: box.getAttribute("data-idea") }, () => "Done. You picked one.");
+        break;
+      case "person":
+        act("proof.person", {}, () => "Done. Brian will look at it.");
+        break;
+      case "open-change":
+        openChange($("change-form").hidden);
+        if (!$("change-form").hidden) view.querySelector('input[name="base"]').focus();
+        break;
+    }
+  });
+
+  view.addEventListener("submit", (ev) => {
+    if (ev.target.id !== "change-form") return;
+    ev.preventDefault();
+    if (acting) return;
+    const base = view.querySelector('input[name="base"]:checked');
+    const box = $("f-change");
+    const body = clean(box.value);
+    fieldError("e-base", base ? "" : "Choose which one is closest.");
+    fieldError("e-change", !body ? "Tell us what should change." : body.length > CHANGE_MAX ? "Keep it to 1,000 characters or fewer." : "");
+    if (!body || body.length > CHANGE_MAX) box.setAttribute("aria-invalid", "true");
+    else box.removeAttribute("aria-invalid");
+    if (!base) return view.querySelector('input[name="base"]').focus();
+    if (!body || body.length > CHANGE_MAX) return box.focus();
+    act("proof.change", { pick: base.value, body }, (p) => (p.state === "drawing" ? "Sent. We'll email you when the new ideas are here." : "Your message is with Brian."));
+  });
 
   function updateCount() {
     const n = replyBox.value.length;

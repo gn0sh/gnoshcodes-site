@@ -60,7 +60,7 @@ function collectDigest_() {
   if (!tickets || !messages) return null;
   const since = Number(getProp_(PROP.LAST_DIGEST_AT) || 0);
   const max = LIMITS.digestItemsMax;
-  const d = { newTickets: [], moreTickets: 0, replies: [], moreReplies: 0, held: [], seen: {}, drafts: {}, draftCount: 0, sigFails: [], locks: 0, mismatches: [], stuck: [] };
+  const d = { newTickets: [], moreTickets: 0, replies: [], moreReplies: 0, held: [], seen: {}, drafts: {}, draftCount: 0, sigFails: [], locks: 0, mismatches: [], stuck: [], toMake: [], needsYou: [] };
   let seenBefore = {};
   try {
     seenBefore = JSON.parse(getProp_(PROP.DIGEST_SEEN) || '{}') || {};
@@ -80,6 +80,7 @@ function collectDigest_() {
         d.moreTickets += 1;
       }
     }
+    proofDigest_(d, seenBefore, n, t);
     const note = String(t.ready_note);
     const cost = String(t.filament_cost);
     if (note || cost) {
@@ -154,7 +155,7 @@ function collectDigest_() {
     }
   }
 
-  d.hasNews = !!(d.newTickets.length || d.replies.length || d.held.length || d.draftCount || d.sigFails.length || d.locks || d.mismatches.length || d.stuck.length);
+  d.hasNews = !!(d.newTickets.length || d.replies.length || d.held.length || d.draftCount || d.sigFails.length || d.locks || d.mismatches.length || d.stuck.length || d.toMake.length || d.needsYou.length);
   return d;
 }
 
@@ -183,6 +184,9 @@ function excerpt_(text) {
 function digestBody_(d) {
   const tz = Session.getScriptTimeZone();
   const lines = ['Print desk digest, ' + Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm') + ' (' + tz + ').', ''];
+  proofDigestLines_(d).forEach(function (line) {
+    lines.push(line);
+  });
   if (d.newTickets.length) {
     lines.push('New tickets (titles are from the requester):');
     d.newTickets.forEach(function (t) {

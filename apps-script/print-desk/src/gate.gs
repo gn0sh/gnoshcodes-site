@@ -57,7 +57,7 @@ function actionGateUnlock_(req) {
     if (lockMailRow) trySendOutboxRow_(lockMailRow);
     throw deskError_('PIN_WRONG');
   }
-  return {
+  const out = {
     session: result.token,
     expiresAt: isoUtc_(new Date(result.exp * 1000)),
     chunkSize: LIMITS.chunkSize,
@@ -68,6 +68,9 @@ function actionGateUnlock_(req) {
       noteMax: LIMITS.noteMax,
     },
   };
+  // Only a desk that can draw ideas says so (§18.3); the form then offers them.
+  if (proofsOn_()) out.ideas = true;
+  return out;
 }
 
 /** Input and stored PIN are compared after trim and NFC (§7 step 4). */

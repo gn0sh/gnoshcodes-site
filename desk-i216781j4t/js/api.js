@@ -6,7 +6,7 @@ import { API_URL, isConfigured } from "./config.js";
 // Actions safe to resend after a lost answer: the server makes each one idempotent (§6.1) or it only reads.
 // gate.unlock is not (a resent wrong PIN would count twice toward the lockout); upload.start is not (a resend
 // opens a second upload and spends the session's caps).
-export const NETWORK_RETRY = new Set(["health", "ticket.get", "ticket.reply", "submit", "upload.chunk"]);
+export const NETWORK_RETRY = new Set(["health", "ticket.get", "ticket.reply", "submit", "upload.chunk", "proof.pick", "proof.change", "proof.person"]);
 export const NETWORK_DELAYS_MS = [1000, 3000];
 export const BUSY_DELAY_MS = 2000;
 

@@ -23,6 +23,7 @@ import {
   createConsole,
 } from './services.mjs';
 import { createDrive, createUrlFetch } from './drive.mjs';
+import { createClaude } from './claude.mjs';
 
 export const TEST_PIN = 'test-pin-000000';
 export const OWNER_EMAIL = 'owner@example.com';
@@ -36,7 +37,8 @@ export function createHarness(opts = {}) {
   const script = createScriptApp({ token: 'test-oauth-token' });
   const sheets = createSpreadsheetApp({ name: 'Print Desk inbox', timeZone: opts.sheetTimeZone, readSkewMs: opts.sheetReadSkewMs });
   const drive = createDrive({ clock, token: script.token, ownerEmail: OWNER_EMAIL });
-  const urlFetch = createUrlFetch({ drive });
+  const claude = createClaude({ clock });
+  const urlFetch = createUrlFetch({ drive, claude });
   const out = createConsole();
   const Utilities = createUtilities({ clock });
   const session = createSession({ ownerEmail: OWNER_EMAIL, timeZone: 'America/Chicago', activeEmail: opts.activeUser ?? '' });
@@ -121,6 +123,7 @@ export function createHarness(opts = {}) {
       session.state.activeEmail = email;
     },
     drive,
+    claude,
     urlFetch,
     console: out.lines,
     /** POSTs a request object (or a raw string body) through doPost; returns the parsed JSON envelope. */

@@ -41,7 +41,7 @@ npm run test:e2e        # 0 fail (2026-12-03: 5 pass)
 npm run build && git diff --exit-code dist/    # dist/Code.gs (what Brian pastes) has no drift
 cd ../.. && scripts/publish-pages.sh --dry-run
 ```
-The dry-run must show: the 13 `<desk folder>/` files, `apps-script/ entries: 0`, `sitemap files: 0`, and no `package*.json`,
+The dry-run must show: the 17 `<desk folder>/` files (13, and the four for AI proofs: `proofs.js`, `proof-check.js`, `fonts.js`, `fonts-license.txt`), `apps-script/ entries: 0`, `sitemap files: 0`, and no `package*.json`,
 tests, `dist`, or dotfiles other than `.nojekyll`. Also `grep API_URL_DEFAULT <desk folder>/js/config.js` must show
 the real `/exec` URL, not `REPLACE_WITH_DEPLOYMENT_ID`.
 

@@ -19,6 +19,7 @@ function setup() {
   Object.keys(SHEET_SCHEMA).forEach(function (name) {
     ensureTab_(ss, name, changes, skewMs);
   });
+  if (getProp_(PROP.AI_KEY)) ensureProofs_(ss, changes); // §18: only a desk with an AI key has the proof columns
   try {
     ensureTimeZone_(ss, changes);
   } catch (err) {
@@ -350,6 +351,7 @@ function onOpen(e) {
       .createMenu('Print desk')
       .addItem('Set up the desk', 'setupDesk')
       .addItem('Set or change the PIN', 'changeDeskPin')
+      .addItem('AI ideas: key, on or off', 'changeAiKey')
       .addItem('Send emails now', 'sendNow')
       .addItem('Unlock the gate', 'unlockGate')
       .addToUi();

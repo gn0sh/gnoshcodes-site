@@ -186,6 +186,24 @@ function init() {
 
   // Stickers and vinyl need no 3D model: swap the words and show their own questions.
   const linkHint = $("h-modelLink").textContent;
+  // AI ideas (§18.1): offered only when the desk can draw them, and only while there is no file and no link.
+  function ideasOffered() {
+    const picked = form.querySelector('input[name="kind"]:checked');
+    const session = loadSession();
+    return !!session && session.ideas === true && !!picked && (picked.value === CUT_KIND || picked.value === "new print") && !model && !$("f-modelLink").value.trim();
+  }
+  const ideasOn = () => ideasOffered() && $("f-ideas").checked;
+  function showIdeas() {
+    $("g-ideas").hidden = !ideasOffered();
+    const on = ideasOn();
+    $("l-notes").textContent = on ? "Describe what you want" : "Notes";
+    $("r-notes").hidden = !on;
+    $("h-notes").hidden = !on;
+    $("f-notes").setAttribute("aria-describedby", on ? "h-notes e-notes" : "e-notes"); // a hidden hint would still be read aloud
+  }
+  $("f-ideas").addEventListener("change", showIdeas);
+  $("f-modelLink").addEventListener("input", showIdeas);
+
   function showKind() {
     const picked = form.querySelector('input[name="kind"]:checked');
     const cut = !!picked && picked.value === CUT_KIND;
@@ -198,6 +216,7 @@ function init() {
       renderFiles();
       status.textContent = "Model file removed. Stickers and vinyl don't need one.";
     }
+    showIdeas();
   }
   form.addEventListener("change", (ev) => {
     if (ev.target.name === "kind") showKind();
@@ -262,6 +281,7 @@ function init() {
     {
       onUnlock() {
         requestSection.hidden = false;
+        showIdeas();
         if (pendingResume) {
           pendingResume = false;
           status.textContent = "You're back in. Sending your request again…";
@@ -336,6 +356,7 @@ function init() {
         }),
       );
     });
+    showIdeas(); // a model file takes the place of ideas
     $("f-photos").disabled = photos.length >= LIMITS.maxPhotos;
     $("h-photos-left").textContent =
       photos.length >= LIMITS.maxPhotos ? "That's 3 photos, the most one request can take." : "";
@@ -445,19 +466,23 @@ function init() {
     if (sending || preparing > 0) return;
     clearErrors();
     status.textContent = "";
+    // The session first: whether ideas are offered (and so what is required) depends on it.
+    const session = loadSession();
+    if (!session) {
+      askAgain("Your session ended. Enter the PIN again and we'll carry on. What you typed is kept.");
+      return;
+    }
     const req = normalizeRequest(forServer(readRaw(form)));
+    const ideas = ideasOn();
+    if (ideas) req.ideas = true;
     const check = validateRequest(req, {
       today: todayInChicago(),
       modelUploads: model ? 1 : 0,
       photoUploads: photos.length,
+      ideas,
     });
     if (!check.ok) {
       showFieldErrors(check.fields);
-      return;
-    }
-    const session = loadSession();
-    if (!session) {
-      askAgain("Your session ended. Enter the PIN again and we'll carry on. What you typed is kept.");
       return;
     }
     setSendingUi(true);
@@ -491,6 +516,12 @@ function init() {
       fileError(f.role === "model" ? "model" : "photos", f.error);
       showFormError(f.error);
       return;
+    }
+    if (ideas && res.error.code === "VALIDATION" && res.error.fields && res.error.fields.modelLink) {
+      // The desk stopped drawing ideas while this form was open.
+      $("f-ideas").checked = false;
+      showIdeas();
+      status.textContent = "The desk can't draw ideas right now, so a new print needs a link or a model file.";
     }
     handleError(res.error);
   });

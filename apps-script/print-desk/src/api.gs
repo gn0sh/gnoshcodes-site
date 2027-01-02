@@ -25,12 +25,15 @@ function handleBody_(body) {
 
 function routeRequest_(req) {
   if (!req || typeof req !== 'object' || Array.isArray(req)) return errorEnvelope_('BAD_REQUEST');
-  if (req.v !== API_VERSION || typeof req.action !== 'string' || ACTIONS.indexOf(req.action) < 0) {
+  // The proof actions (§18.3) exist only for a desk that has the proof columns; otherwise they are unknown, as before.
+  const known = typeof req.action === 'string' && (ACTIONS.indexOf(req.action) >= 0 || PROOF_ACTIONS.indexOf(req.action) >= 0);
+  if (req.v !== API_VERSION || !known) {
     return errorEnvelope_('BAD_REQUEST');
   }
   try {
     const handler = actionHandler_(req.action);
     if (!handler) throw new Error('action not implemented yet: ' + req.action);
+    if (PROOF_ACTIONS.indexOf(req.action) >= 0 && !proofTickets_()) return errorEnvelope_('BAD_REQUEST');
     return { ok: true, data: handler(req) };
   } catch (err) {
     if (isDeskError_(err)) return errorEnvelope_(err.deskCode, err.extra);
@@ -60,6 +63,12 @@ function actionHandler_(action) {
       return typeof actionTicketGet_ === 'function' ? actionTicketGet_ : null;
     case 'ticket.reply':
       return typeof actionTicketReply_ === 'function' ? actionTicketReply_ : null;
+    case 'proof.pick':
+      return actionProofPick_;
+    case 'proof.change':
+      return actionProofChange_;
+    case 'proof.person':
+      return actionProofPerson_;
     default:
       return null;
   }

@@ -94,6 +94,18 @@ already runs the new code when setup updates the Sheet. The one-click setup scri
   seems to be guessing, change the PIN.
 - **Don't share the Sheet with edit rights.** That also shares the script and the PIN.
 
+## AI ideas (off until you save a key)
+People without a file can ask for three drawings, pick one, or ask for up to three rounds of changes. You see only what is ready to make or needs
+you, at the top of the digest. Design: `docs/architecture/print-desk.md` §18.
+1. In the Claude Console, make a **workspace** just for the desk and give it a **monthly limit**. Make an API key in that workspace.
+2. In the Sheet, click **Print desk > AI ideas: key, on or off**. Paste the key and click **Save key**. Wait for "Key saved."
+3. Send yourself a request from the form first. Look at the pictures before you tell anyone.
+- **Turn it off:** the same menu, **Turn ideas off**. The form stops offering ideas at once, and anything still being drawn comes to you.
+- **Never paste the key** into a chat, a cell, a doc or an email.
+- **"Check the AI key and the credits"** in the digest: the key was refused or the month's credits are used up. Requests still reach you as ordinary tickets.
+- An approved **sticker, vinyl or iron-on** is a drawing in millimeters, in the ticket's folder, named `APPROVED idea ...svg`. Its words still have to be turned into outlines with
+  the desk fonts before cutting. An approved **3D print** is only a sketch.
+
 ## Pausing or stopping the desk
 - **Pause:** Project Settings > Script properties > **Edit script properties** > **Add script property**, type
   `DESK_OPEN` with the value `false` > **Save script properties**. New visitors see "closed" and the request

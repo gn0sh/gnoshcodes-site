@@ -93,6 +93,11 @@
         <p id="e-title" class="field-error" hidden></p>
       </div>
 
+      <div id="g-ideas" class="field ideas-ask" hidden>
+        <div class="choice choice-any"><input type="checkbox" id="f-ideas" name="ideas" value="yes" checked aria-describedby="h-ideas"><label for="f-ideas">Draw me some ideas first</label></div>
+        <p class="hint" id="h-ideas">No file? Describe it below and we'll email you three ideas to choose from, with up to three rounds of changes. Claude, an AI service from Anthropic, draws them. It reads your title, size, colors, color note, description and changes, and may keep them for a while. We don't send it your name, email or photos, so please don't type private details here.</p>
+      </div>
+
       <div class="field">
         <label for="f-modelLink" id="l-modelLink">Link to the model</label>
         <p class="hint" id="h-modelLink">Please attach the file below if you can. Links often can't be downloaded here, for example MakerWorld, Amazon product pages, maker support sites (HP, Dymo, the Bambu wiki), private Google Drive or Docs links, and any page you have to sign in to. A request with only a link may take longer. A new print needs a link or a model file.</p>
@@ -153,7 +158,8 @@
       </div>
 
       <div class="field">
-        <label for="f-notes">Notes</label>
+        <label for="f-notes"><span id="l-notes">Notes</span> <span id="r-notes" class="req-mark" hidden>required</span></label>
+        <p class="hint" id="h-notes" hidden>What should it show or do? Put words in quotes, exactly as they should look.</p>
         <textarea id="f-notes" name="notes" rows="4" maxlength="2000" aria-describedby="e-notes"></textarea>
         <p id="e-notes" class="field-error" hidden></p>
       </div>
@@ -179,7 +185,7 @@
       <p id="form-error" class="form-error" role="alert" tabindex="-1" hidden></p>
       <button id="send" class="btn" type="submit">Send request</button>
     </form>
-    <p id="privacy" class="privacy">We keep your name, email, request and files to handle your print. Brian and his AI assistant can see them. Files are deleted 60 days after your ticket closes, and your name, email and messages a year after. To have them deleted sooner, say so in a reply on your ticket page.</p>
+    <p id="privacy" class="privacy">We keep your name, email, request and files to handle your print. Brian and his AI assistant can see them. If you ask for AI ideas, Claude, an AI service from Anthropic, reads your description too. Files are deleted 60 days after your ticket closes, and your name, email and messages a year after. To have them deleted sooner, say so in a reply on your ticket page.</p>
   </section>
 
   <section id="done" class="card" aria-labelledby="success-h" hidden></section>

@@ -366,7 +366,7 @@ function redactSecrets_(text) {
   let secrets = [];
   try {
     const p = scriptProps_();
-    secrets = [p.getProperty(PROP.PIN), p.getProperty(PROP.HMAC_SECRET), p.getProperty(PROP.LINK_SECRET)];
+    secrets = [p.getProperty(PROP.PIN), p.getProperty(PROP.HMAC_SECRET), p.getProperty(PROP.LINK_SECRET), p.getProperty(PROP.AI_KEY)];
   } catch (err) {
     secrets = [];
   }

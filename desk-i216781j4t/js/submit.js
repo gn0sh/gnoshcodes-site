@@ -142,13 +142,14 @@ export function renderSuccess(data, email, doc, loc = globalThis.location) {
     root.append(p);
   }
   root.append(h(doc, "p", { class: data.emailed ? "" : "warn" }, emailedText(!!data.emailed, email, !!data.replayed)));
+  if (data.ideas) root.append(h(doc, "p", { class: "ideas-coming" }, "We're drawing three ideas for you. We'll email you when they're ready to look at, usually within an hour or two."));
   root.append(h(doc, "p", { class: "keep-private" }, "Keep this link private: anyone with it can see your ticket."));
   return root;
 }
 
 export function saveDone(data, email, session, storage) {
   try {
-    storage.setItem(DONE_KEY, JSON.stringify({ ticket: data.ticket, url: data.url, emailed: !!data.emailed, replayed: !!data.replayed, email, session }));
+    storage.setItem(DONE_KEY, JSON.stringify({ ticket: data.ticket, url: data.url, emailed: !!data.emailed, replayed: !!data.replayed, email, session, ...(data.ideas ? { ideas: true } : {}) }));
   } catch {
     /* fine: the success screen is already on the page */
   }
