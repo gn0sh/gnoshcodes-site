@@ -35,7 +35,7 @@ test("form has all AC-4 fields, including the model file and photos, and the hon
   for (const name of ["modelFile", "photoFiles", "kind", "title", "modelLink", "colors", "colorNote", "quantity", "size", "needBy", "notes", "name", "email", "website"]) {
     assert.match(html, new RegExp(`name="${name}"`), name);
   }
-  assert.equal((html.match(/name="kind"/g) || []).length, 4);
+  assert.equal((html.match(/name="kind"/g) || []).length, 5); // the four the server knows, and stickers or vinyl
 });
 
 test("non-field submit errors have plain words", () => {

@@ -2,7 +2,33 @@
 // this only spares people a round trip. Pure functions, no DOM.
 
 export const KINDS = ["new print", "reprint", "fix", "other"];
-export const KIND_LABELS = { "new print": "Something new", reprint: "Another copy of something", fix: "Something broke or needs fixing", other: "Just a question" };
+export const KIND_LABELS = { "new print": "A new 3D print", reprint: "Another copy of something", fix: "Something broke or needs fixing", other: "Just a question" };
+
+// Stickers and vinyl. The server knows only the four kinds above, so these requests travel as "other", with the
+// craft at the front of the title and what it sticks to at the top of the notes. Nothing changes on the server.
+export const CUT_KIND = "cut";
+export const CUT_LABEL = "Stickers or vinyl";
+export const CRAFTS = { sticker: "Sticker", vinyl: "Vinyl decal", ironon: "Iron-on", unsure: "Sticker or vinyl" };
+const CRAFT_TITLE_RE = new RegExp("^(" + Object.values(CRAFTS).join("|") + "): ");
+
+// Turns what the form holds into what the server takes. Other kinds pass through untouched.
+export function forServer(raw) {
+  const { craft, surface, ...rest } = raw || {};
+  if (rest.kind !== CUT_KIND) return rest;
+  const title = clean(rest.title), goesOn = clean(surface), notes = clean(rest.notes);
+  return {
+    ...rest,
+    kind: "other",
+    title: title ? (Object.hasOwn(CRAFTS, craft) ? CRAFTS[craft] : CRAFTS.unsure) + ": " + title : "",
+    notes: goesOn ? "Goes on: " + goesOn + (notes ? "\n" + notes : "") : notes,
+  };
+}
+
+// The words for a ticket's kind, which for stickers and vinyl come from the title.
+export function kindLabel(kind, title) {
+  if (kind === "other" && CRAFT_TITLE_RE.test(String(title || ""))) return CUT_LABEL;
+  return Object.hasOwn(KIND_LABELS, kind) ? KIND_LABELS[kind] : String(kind === null || kind === undefined ? "" : kind);
+}
 
 export const STATUS_PATH = ["new", "reviewing", "queued", "printing", "ready", "done"];
 export const STATUS_SIDE = ["waiting", "cancelled"];

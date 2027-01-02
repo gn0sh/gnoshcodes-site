@@ -1,7 +1,7 @@
 // Ticket page (architecture §6.1 ticket.get / ticket.reply, §10 link format).
 // Everything the server sends is rendered with textContent; links only when they are https.
 import { call } from "./api.js";
-import { STATUS_PATH, STATUS_SIDE, KIND_LABELS, LIMITS, validateReply } from "./validate.js";
+import { STATUS_PATH, STATUS_SIDE, kindLabel, LIMITS, validateReply } from "./validate.js";
 
 // The filament row text, exactly as AC-10 words it. Do not edit without changing the spec.
 export const FILAMENT_TEXT = "for educational purposes only - gnoshcodes doesn't charge for 3D prints";
@@ -135,7 +135,7 @@ export function renderTicket(t, doc) {
 
   const head = h(doc, "div", { class: "ticket-head" });
   head.append(h(doc, "p", { class: "ticket-title" }, str(t.title)));
-  const meta = [KIND_LABELS[t.kind] || str(t.kind)];
+  const meta = [kindLabel(t.kind, str(t.title))];
   const created = fmtDate(t.createdAt, false);
   if (created) meta.push("asked " + created);
   head.append(h(doc, "p", { class: "ticket-meta" }, meta.join(" · ")));
