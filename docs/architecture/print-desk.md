@@ -1,7 +1,7 @@
 # Architecture: Print Desk
 
 - Feature slug: `print-desk` (2026-12-03). Spec: [`docs/specs/print-desk.md`](../specs/print-desk.md).
-  Decision records: [ADR 0001](../adr/0001-print-desk-backend.md), [ADR 0002](../adr/0002-print-desk-lead-read-only.md) (the Lead reads, never writes). Tasks: [`docs/tasks/print-desk.md`](../tasks/print-desk.md).
+  Decision records: [ADR 0001](../adr/0001-print-desk-backend.md), [ADR 0002](../adr/0002-print-desk-lead-read-only.md) (the Lead reads, never writes), [ADR 0003](../adr/0003-print-desk-ai-proofs.md) (AI proofs, §18). Tasks: [`docs/tasks/print-desk.md`](../tasks/print-desk.md).
 - Read ADR 0001 first; this doc is the build contract. Engineers implement against §6 (API) and §5 (data model)
   exactly; a change to either is an edit here first.
 - **Never write the desk page's real folder name into `docs/`**: `docs/` is published on gnoshcodes.com, and a
@@ -111,6 +111,7 @@ The path is not a secret (the repo is public); the PIN and link keys are the con
 | `LIMIT_TICKETS_PER_DAY` / `LIMIT_UPLOAD_MB_PER_DAY` / `LIMIT_REPLIES_PER_DAY` | optional | defaults 15 / 100 / 100 |
 | `LIMIT_UPLOAD_STARTS_PER_DAY` | optional | default 80 (15 tickets × 4 files + 20 restarts); raise it with `LIMIT_TICKETS_PER_DAY`. Values above 200 are read as 200 (keeps I-START inside F4/F3) |
 | `LIMIT_REPLIES_PER_TICKET_PER_DAY` / `LIMIT_OWNER_MAILS_PER_DAY` | optional | defaults 10 / 15 |
+| `AI_KEY`, `PROOFS_OPEN`, `LIMIT_PROOF_SETS_PER_DAY` | **Brian only** for the key, through the Sheet's menu | AI proofs (§18.2, §18.6). Never logged, never returned |
 
 ### 5.2 Sheet "Print Desk inbox"
 Code finds columns **by header name** (row 1) on every run, so columns may be moved but **never renamed**. A missing
@@ -708,6 +709,7 @@ is unguessable without `LINK_SECRET` even if they weren't).
 5. Owner digest (at most hourly, §9): tickets with blank `sys_owner_notified_at`, requester messages with blank
    `sys_emailed_at`, held rows, drafts, `EMAIL_SIG` failures, lock count.
 6. Send pending `outbox` rows (budgets in §9).
+7. AI proofs, only on a desk with a key (§18).
 
 **`daily`, 03:00 America/Chicago:** purge (§11.1), the staging sweep P2 (§8.1.1: hard-delete staging files from
 Drive's own listing, stale rows → `purged`, orphan `UPLOAD_URI_*` keys whose row is missing or not `open`, `purged`
@@ -945,3 +947,86 @@ disposition and the task that owns each fix are in [`docs/tasks/print-desk.md`](
 4. **Ship the starter color palette** (§5.3); Brian edits one list later.
 5. **PIN: 8+ characters or a short phrase recommended**; 6 enforced minimum and weak PINs refused (§7, §12.3).
 6. **The Lead reads the Sheet and never writes it (v1)** (ADR 0002, §11.2, §12.4). Resolves M3 security #1.
+
+## 18. AI proofs (2027-01-02, [ADR 0003](../adr/0003-print-desk-ai-proofs.md))
+Someone without a file describes what they want, gets three drawings, and picks one, asks for a change (three rounds at most) or asks for
+Brian. **Off until the owner saves a key**; off, §1 to §17 describe the desk completely.
+
+### 18.1 Flow
+1. **Form.** "Draw me some ideas first" (on by default) shows only when `gate.unlock` said `ideas: true`, the kind is a new print or stickers/vinyl,
+   and there is no model and no link. With it on, a new print needs no model; the description (`notes`) is required instead.
+2. **submit** with `request.ideas: true` sets the proof cells (§18.2) on the new row and answers `ideas: true`. Anything that isn't ours to draw (a fix, a copy, a
+   question, a link, a model, a desk that is off) ignores the field and is an ordinary ticket.
+3. **tick, step 7** (after the outbox): for each open ticket in `drawing`, ask for the set if it wasn't asked yet, else look whether the batch ended, and then
+   collect. Nothing waits while Claude draws, so F2's 6 minutes and 90 minutes a day are not touched.
+4. A good set: three files in the ticket's folder, three signed rows, state `waiting`, email `proofs`.
+5. The requester picks (`proof.pick`), changes (`proof.change`) or asks for Brian (`proof.person`).
+6. Approved: status `new` becomes `queued`, or `reviewing` for a 3D sketch, which still has to be modeled. Handed to Brian: `new` becomes `reviewing`. **Any other
+   status is Brian's and stays.** The approved file is renamed `APPROVED idea r-n.svg`. The digest lists both under "Ready to make" and "Needs you".
+
+### 18.2 Data
+Script Properties: `AI_KEY` (only `saveAiKey` writes it, §18.6), `PROOFS_OPEN` (unset, blank or `true` = on; anything else is off),
+`LIMIT_PROOF_SETS_PER_DAY` (default 12; counted in `DAY_COUNTERS.proofSets` under the lock, given back when the service couldn't be reached).
+
+Saving a key (or running setup with one saved) adds, to the right of the **`tickets` columns** of §5.2, all plain text:
+
+| Header | Meaning |
+|---|---|
+| `proof_state` | blank (no ideas), `drawing`, `waiting` (the requester's turn), `approved`, `needs brian` |
+| `proof_round` | which set is being drawn or shown, 1 to 4 |
+| `proof_pick` | e.g. `set 2 idea 1` |
+| `proof_why` | plain words for Brian: why it needs Brian |
+| `sys_proof_kind` | `sticker`, `flat` (vinyl, iron-on), `sketch` (3D), or `any` until Claude picked for "Not sure, you pick" |
+| `sys_proof_base`, `sys_proof_change` | what the current change round starts from, and the requester's words |
+| `sys_proof_batch`, `sys_proof_asked`, `sys_proof_since`, `sys_proof_tries` | the batch id, when it was asked, since when this set is wanted (epoch ms), tries so far |
+| `sys_proof_ids` | the last 20 client ids already handled |
+
+and a tab **`proofs`**: `ticket`, `round`, `n`, `name`, `note`, `size`, `drive_file_id`, `made_at`, `sys_proof_id`, `sys_proof_sig`. `sys_proof_sig` = sig(["proof", ticket, round, n, name, note,
+size, drive_file_id, sys_proof_id]); a row that doesn't match is never shown, approved or used (ADR 0002: Sheet cells are a trust boundary, and a changed file id
+would otherwise show someone else's file). Each drawing also has an `uploads` row with role `proof`, status `attached`, so the 60-day purge (§11.1) covers it. At most 12 sets x 3
+drawings x 14,000 characters a day, about half a megabyte, outside the upload cap. The one-year blanking (task B10) must include `name`, `note`, `proof_why` and `sys_proof_change`.
+
+### 18.3 API
+`PROOF_ACTIONS`, separate from `ACTIONS` (§6.1): on a desk without the proof columns they answer `BAD_REQUEST` like any unknown action.
+`gate.unlock` and `submit` gain `ideas: true`, and `ticket.get` gains `proofs`, only when they apply; otherwise the field is absent.
+```
+proofs: { state: "drawing"|"waiting"|"approved"|"person", kind: "sticker"|"flat"|"sketch", round: 1-4, changesLeft: 0-3, pick: "2.1"|null,
+          sets: [ { round, ideas: [ { id: "2.1", name, note, size: "76 x 69", svg } ] } ] }
+proof.pick   { ticket, key, clientMsgId, hp, pick: "2.1" }
+proof.change { ticket, key, clientMsgId, hp, pick, body }      body: 1 to 1,000 characters
+proof.person { ticket, key, clientMsgId, hp }
+ok: the whole ticket, as ticket.get      errors: TICKET_NOT_FOUND, BOT_CHECK, VALIDATION{fields}, BUSY, BAD_REQUEST
+```
+The link key is checked first. Each `clientMsgId` counts once. An action that no longer fits (another tab was faster, no rounds left, ticket closed) changes nothing
+and answers with the ticket as it is. Examples: `contract/proof-examples.json`, checked against the real code.
+
+### 18.4 The check
+`proofCheck` (server `proofs_check.gs`, page `js/proof-check.js`, the same text; a test compares them) runs before a drawing is saved and again before it is shown.
+It reads the SVG as a string and allows only: eleven drawing tags, a fixed list of settings, `#rrggbb` colors, two font names, one `viewBox` of 10 to 400 mm, and the id
+`cut`. No styles, scripts, links, images, references, comments, entities in settings or unknown entities in text. It also holds the craft's limits: thinnest line, number of colors, exactly
+one cut line on a sticker. `proofMend` first thickens lines that are up to half too thin. A set with one bad drawing is a failed set.
+
+### 18.5 Page and email
+A drawing is an `<img>` with a `data:` address, which the CSP of §13 already allows; an image runs no scripts and loads nothing. The two desk fonts are text in `js/fonts.js`, fetched from
+the desk itself only for a ticket with ideas, and put inside the picture after the check. "Make this one" and "Ask Brian instead" each need a second click. Emails: `proofs` ("Three ideas are ready for
+ticket #n.") and `proofs_person` ("Brian is taking ticket #n from here.", only when the requester didn't ask for it), fixed templates as in §9: no pictures, names or AI text.
+
+### 18.6 Asking Claude
+- **Key:** Print desk > AI ideas: key, on or off (`changeAiKey`, `saveAiKey`, `setAiIdeas` in `proofs_key.gs`), owner only like the PIN (§12.3). Never logged, returned or in the Sheet; the log
+  scrubber removes it by value.
+- **Call:** `POST /v1/messages/batches` with one request, then `GET` the batch and its results on later ticks. The answer is held to a JSON schema. Model, effort and token limit are constants in
+  `proofs.gs`. Typed angle brackets are dropped, so a request can't close or open our tags.
+- **Asked once:** the row is marked before the call. A run that dies in between asks again after an hour.
+- **Failures:** no answer, 429 or 5xx: nothing counted, next tick asks again. Another 4xx (key, credits): to Brian with the status. `max_tokens`, a broken or refused drawing, an errored or expired
+  batch: one more try, then Brian. A refusal or a flag: Brian at once. Nothing for three days: Brian. None of this costs the requester a round.
+- **Switched off half way:** sets being drawn go to Brian, a new change goes to Brian, picking still works.
+
+### 18.7 Threats
+| Threat | Mitigation | Residual |
+|---|---|---|
+| A request that tries to steer Claude | no tools, one request per call, no other data in it, fixed answer shape, the check | that requester's own pictures can be odd |
+| Script or tracking in a drawing | the check, twice; shown as an image; CSP | |
+| Someone else's words or file on a page | signed rows; the link key decides the ticket | |
+| Running up cost | four sets a ticket, 12 a day, one ticket per address a day, token limit, the workspace's own monthly limit | within those limits a PIN holder can use up a day |
+| Key leak | owner-only dialog, Script Properties, scrubbed logs, tests with a fake key | edit access to the Sheet shares the script (§12.3) |
+| An idea nobody should make | Claude is told to flag logos, likenesses, hateful, sexual or weapon requests; Brian makes every job | judgment, not a wall |

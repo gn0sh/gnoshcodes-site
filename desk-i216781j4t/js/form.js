@@ -515,6 +515,12 @@ function init() {
       showFormError(f.error);
       return;
     }
+    if (ideas && res.error.code === "VALIDATION" && res.error.fields && res.error.fields.modelLink) {
+      // The desk stopped drawing ideas while this form was open.
+      $("f-ideas").checked = false;
+      showIdeas();
+      status.textContent = "The desk can't draw ideas right now, so a new print needs a link or a model file.";
+    }
     handleError(res.error);
   });
 
