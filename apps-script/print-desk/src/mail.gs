@@ -12,7 +12,7 @@
  * The owner digest is built in digest.gs; tick (triggers.gs) queues status, reply and new-link mail.
  */
 
-const REQUESTER_MAIL_KINDS = ['created', 'printing', 'ready', 'reply', 'new_link'];
+const REQUESTER_MAIL_KINDS = ['created', 'printing', 'ready', 'reply', 'new_link', 'proofs', 'proofs_person'];
 const OWNER_MAIL_KINDS = ['owner_digest', 'lockout', 'sharing', 'storage_low'];
 
 const MAIL_FOOTER = [
@@ -242,6 +242,11 @@ function renderRequesterMail_(kind, ticket, rec) {
     };
   } else if (kind === 'new_link') {
     lines = ['Here is a new link to ticket #' + n + '. Your old link no longer works.', ''].concat(page);
+  } else if (kind === 'proofs') {
+    // No pictures, names or words from the AI or the requester in an email (§9, §18.5): just that they are there.
+    lines = ['Three ideas are ready for ticket #' + n + '.', 'Pick one, or tell us what to change.', ''].concat(page);
+  } else if (kind === 'proofs_person') {
+    lines = ['Brian is going to look at ticket #' + n + ' himself.', "We'll email you when there is news.", ''].concat(page);
   } else {
     return null;
   }

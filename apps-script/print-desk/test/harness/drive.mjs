@@ -258,7 +258,7 @@ class FakeHttpResponse {
   }
 }
 
-export function createUrlFetch({ drive }) {
+export function createUrlFetch({ drive, claude = null }) {
   const state = { calls: [] };
   function encodePayload(params) {
     const p = params.payload;
@@ -282,6 +282,12 @@ export function createUrlFetch({ drive }) {
       host = new URL(url).host;
     } catch {
       throw new Error(`Invalid argument: ${url}`);
+    }
+    if (claude && host === 'api.anthropic.com') {
+      // The pretend Claude (claude.mjs). Its calls are kept apart: `calls` stays the Drive log the upload tests count.
+      const answer = claude.request(method, url, lower, payload);
+      if (answer.status >= 400 && !params.muteHttpExceptions) throw new Error(`Request failed: ${answer.status}`);
+      return new FakeHttpResponse(answer);
     }
     if (host !== 'www.googleapis.com') throw new Error(`harness: no network access to ${host}`);
     state.calls.push({ method, url, followRedirects: params.followRedirects, muted: params.muteHttpExceptions });

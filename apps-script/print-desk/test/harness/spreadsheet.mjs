@@ -338,6 +338,13 @@ export class FakeSheet {
     this.parent.stats.appendRow += 1;
     return this;
   }
+  insertColumnsAfter(afterPosition, howMany) {
+    checkIndex('column position', afterPosition, 1);
+    checkIndex('number of columns', howMany, 1);
+    if (afterPosition !== this.maxColumns) throw new Error('harness: insertColumnsAfter is faked at the right edge only');
+    this.maxColumns += howMany;
+    return this;
+  }
   insertRowsAfter(afterPosition, howMany) {
     checkIndex('row position', afterPosition, 1);
     checkIndex('number of rows', howMany, 1);

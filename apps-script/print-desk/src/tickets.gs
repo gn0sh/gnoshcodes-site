@@ -31,7 +31,8 @@ function actionSubmit_(req) {
 
   const r = cleanRequest_(req.request);
   const uploads = findSessionUploads_(session.sid, req.uploads || []);
-  const fields = validateRequest_(r, uploads.models, uploads.photos);
+  const ideas = ideasWanted_(req.request, r, uploads.models);
+  const fields = validateRequest_(r, uploads.models, uploads.photos, ideas);
   if (Object.keys(fields).length) throw deskError_('VALIDATION', { fields: fields });
   if (uploads.incomplete.length) throw deskError_('UPLOAD_INCOMPLETE', { uploadIds: uploads.incomplete });
 
@@ -66,7 +67,7 @@ function actionSubmit_(req) {
 
     const nonce = randomHex_(32);
     const now = cellTime_();
-    const row = t.append({
+    const record = {
       ticket: n,
       status: 'new',
       kind: r.kind,
@@ -87,7 +88,8 @@ function actionSubmit_(req) {
       sys_link_nonce: nonce,
       sys_session_id: session.sid,
       sys_email_sig: sig_(emailSigParts_(n, email)),
-    });
+    };
+    const row = t.append(ideas ? Object.assign(record, proofStartCells_(r)) : record);
     bumpDayCounter_('tickets', 1);
     claimUploads_(uploads.rows, n);
     const mailId = queueMail_('created', n, '');
@@ -99,13 +101,17 @@ function actionSubmit_(req) {
   // The ticket exists from here on: problems below are logged and retried by tick, never returned.
   afterCreate_(created.n, created.row, r.title, uploads.rows);
   const emailed = trySendOutboxRow_(created.mailId);
-  return { ticket: created.n, url: ticketUrl_(created.n, created.nonce), emailed: emailed, replayed: false };
+  const out = { ticket: created.n, url: ticketUrl_(created.n, created.nonce), emailed: emailed, replayed: false };
+  if (ideas) out.ideas = true;
+  return out;
 }
 
 function submitReplay_(ticket) {
   const url = ticketLinkFor_(ticket);
   if (!url) throw deskError_('SESSION_INVALID');
-  return { ticket: Number(ticket.ticket), url: url, emailed: createdMailSent_(Number(ticket.ticket)), replayed: true };
+  const out = { ticket: Number(ticket.ticket), url: url, emailed: createdMailSent_(Number(ticket.ticket)), replayed: true };
+  if (String(ticket.proof_state || '')) out.ideas = true;
+  return out;
 }
 
 /** The ticket row this session created (SESSION_USED / replay, §7), or null. */
@@ -280,7 +286,7 @@ function cleanRequest_(raw) {
 }
 
 /** Returns {field: reason}; reasons are §6.2's `required too_long invalid out_of_range`. Mirrors js/validate.js. */
-function validateRequest_(r, models, photos) {
+function validateRequest_(r, models, photos, ideas) {
   const f = {};
   function str(name, max, required) {
     const v = r[name];
@@ -334,7 +340,9 @@ function validateRequest_(r, models, photos) {
   str('email', 254, true);
   if (!f.email && !EMAIL_.test(r.email)) f.email = 'invalid';
 
-  if (r.kind === 'new print' && !r.modelLink && models < 1 && !f.modelLink) f.modelLink = 'required';
+  // With ideas on, the description takes the place of the model (§18.1).
+  if (ideas && !r.notes) f.notes = 'required';
+  if (r.kind === 'new print' && !r.modelLink && models < 1 && !f.modelLink && !ideas) f.modelLink = 'required';
   if (models > LIMITS.maxModels) f.model = 'out_of_range';
   if (photos > LIMITS.maxPhotos) f.photos = 'out_of_range';
   return f;
@@ -374,7 +382,7 @@ function ticketView_(ticket) {
   const cost = String(ticket.filament_cost);
   const purged = String(ticket.sys_files_purged_at).trim() !== '';
   const link = String(ticket.model_link);
-  return {
+  const view = {
     ticket: n,
     title: cleanText_(ticket.title),
     kind: KINDS.indexOf(String(ticket.kind)) >= 0 ? String(ticket.kind) : 'other',
@@ -397,6 +405,9 @@ function ticketView_(ticket) {
     canReply: true,
     messages: visibleMessages_(n),
   };
+  const proofs = proofsView_(ticket);
+  if (proofs) view.proofs = proofs;
+  return view;
 }
 
 /** sig parts of Brian's owner text (§5.2 sys_owner_sig, §11.2); onOwnerEdit (B7) signs with the same parts. */
