@@ -186,14 +186,18 @@ function init() {
 
   // Stickers and vinyl need no 3D model: swap the words and show their own questions.
   const linkHint = $("h-modelLink").textContent;
-  // AI ideas (§18.1): offered only when the desk can draw them, and only while there is no file and no link.
+  // AI ideas (§18.1): offered only when the desk can draw them, and only while there is no file and no link. An older page, still in the
+  // browser's cache, doesn't have these parts: then the form works as it did before.
+  const ideaParts = ["g-ideas", "f-ideas", "l-notes", "r-notes", "h-notes"].every((id) => $(id));
   function ideasOffered() {
+    if (!ideaParts) return false;
     const picked = form.querySelector('input[name="kind"]:checked');
     const session = loadSession();
     return !!session && session.ideas === true && !!picked && (picked.value === CUT_KIND || picked.value === "new print") && !model && !$("f-modelLink").value.trim();
   }
   const ideasOn = () => ideasOffered() && $("f-ideas").checked;
   function showIdeas() {
+    if (!ideaParts) return;
     $("g-ideas").hidden = !ideasOffered();
     const on = ideasOn();
     $("l-notes").textContent = on ? "Describe what you want" : "Notes";
@@ -201,7 +205,7 @@ function init() {
     $("h-notes").hidden = !on;
     $("f-notes").setAttribute("aria-describedby", on ? "h-notes e-notes" : "e-notes"); // a hidden hint would still be read aloud
   }
-  $("f-ideas").addEventListener("change", showIdeas);
+  if (ideaParts) $("f-ideas").addEventListener("change", showIdeas);
   $("f-modelLink").addEventListener("input", showIdeas);
 
   function showKind() {

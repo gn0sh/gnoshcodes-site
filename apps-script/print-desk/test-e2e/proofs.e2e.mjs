@@ -157,3 +157,25 @@ test('CR11: the Notes box reads the ideas hint aloud only while ideas are on', {
     await d.page.uncheck('#f-ideas', { force: true });
     assert.equal(await described(), 'e-notes');
   }));
+
+test('T10: a form page still in the cache from before, with the new scripts, works as it did', { timeout: 90000 }, () =>
+  withDesk(async (d) => {
+    await d.ctx.route(/\/desk-[^/]*\/(\?|$)/, async (route) => {
+      const res = await route.fetch();
+      const now = await res.text();
+      const before = now
+        .replace(/<div id="g-ideas"[^]*?<\/div>[^]*?<\/div>/, '')
+        .replace(/<span id="l-notes">Notes<\/span> <span id="r-notes"[^]*?<\/span>/, 'Notes')
+        .replace(/<p class="hint" id="h-notes"[^]*?<\/p>/, '');
+      assert.ok(now !== before && !/ideas-ask|[lrh]-notes"/.test(before.replace(/e-notes/g, '')), 'the page without the new parts');
+      await route.fulfill({ response: res, body: before });
+    });
+    await d.unlock();
+    await d.fill('#f-kind-4', 'Name labels', 'Twelve of them', 'pat@example.com');
+    await d.page.check('#f-kind-0', { force: true });
+    await d.page.check('#f-kind-4', { force: true });
+    await d.post('/__dev/clock?minutes=2');
+    await d.page.click('#send');
+    await d.sent();
+    assert.doesNotMatch(await d.text('#done'), /three ideas/);
+  }));
