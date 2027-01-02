@@ -3,6 +3,8 @@
 import {
   PALETTE,
   LIMITS,
+  CUT_KIND,
+  forServer,
   normalizeRequest,
   validateRequest,
   messageFor,
@@ -112,6 +114,8 @@ function readRaw(form) {
   const fd = new FormData(form);
   return {
     kind: fd.get("kind") || "",
+    craft: fd.get("craft") || "",
+    surface: fd.get("surface"),
     title: fd.get("title"),
     modelLink: fd.get("modelLink"),
     colors: fd.getAll("colors"),
@@ -124,6 +128,20 @@ function readRaw(form) {
     email: fd.get("email"),
   };
 }
+
+// The words that change when the request is for stickers or vinyl: element id -> [3D print, stickers or vinyl].
+// The first of each pair is what index.html already says (test-web checks that).
+export const WORDS = {
+  "h-title": ['A few words, like "Dishwasher rack clip".', 'A few words, like "Name labels for jars".'],
+  "l-modelLink": ["Link to the model", "Link to the design"],
+  "l-photos": ["Photos", "Pictures or artwork"],
+  "h-photos": [
+    "Up to 3, for example of the broken part. We make them smaller on your device before sending.",
+    "Up to 3: the picture you want, or something close to it. For words only, type them in Notes exactly as they should look.",
+  ],
+  "h-colors": ["Pick up to 6, or Any color.", "Pick up to 6, or Any color. Each vinyl color is its own layer, so one or two looks best."],
+  "h-size": ['"As designed", or the size you need.', 'How big each one should be, like "2 inches wide". About 8 inches is the most.'],
+};
 
 export function formatBytes(n) {
   if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
@@ -164,6 +182,25 @@ function init() {
     } else if (t !== any && t.checked) {
       any.checked = false;
     }
+  });
+
+  // Stickers and vinyl need no 3D model: swap the words and show their own questions.
+  const linkHint = $("h-modelLink").textContent;
+  function showKind() {
+    const picked = form.querySelector('input[name="kind"]:checked');
+    const cut = !!picked && picked.value === CUT_KIND;
+    $("g-cut").hidden = !cut;
+    $("g-model").hidden = cut;
+    for (const [id, [print, craft]] of Object.entries(WORDS)) $(id).textContent = cut ? craft : print;
+    $("h-modelLink").textContent = cut ? "If you found it online. A picture below works too." : linkHint;
+    if (cut && model && !sending) {
+      model = null;
+      renderFiles();
+      status.textContent = "Model file removed. Stickers and vinyl don't need one.";
+    }
+  }
+  form.addEventListener("change", (ev) => {
+    if (ev.target.name === "kind") showKind();
   });
 
   function clearErrors() {
@@ -408,7 +445,7 @@ function init() {
     if (sending || preparing > 0) return;
     clearErrors();
     status.textContent = "";
-    const req = normalizeRequest(readRaw(form));
+    const req = normalizeRequest(forServer(readRaw(form)));
     const check = validateRequest(req, {
       today: todayInChicago(),
       modelUploads: model ? 1 : 0,
@@ -474,6 +511,7 @@ function init() {
     requestSection.hidden = true;
   }
 
+  showKind(); // a browser may bring back the last choice on reload
   Object.assign(page, { handleError, showFieldErrors, askAgain });
 }
 
