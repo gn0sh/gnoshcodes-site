@@ -73,3 +73,40 @@ test('all 15 real drawings still pass', () => {
   }
   assert.equal(n, 15);
 });
+
+test('T5: an xml first line, a version setting and fallback fonts are mended away; the gate itself is as strict as before', () => {
+  const mend = (svg, kind = 'flat') => h.fn('proofMend')(svg, kind);
+  const good = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 76 76"><text x="9" y="9" font-family="Desk Tall" font-size="8">Hi</text></svg>';
+  const slips = {
+    'xml line': '<?xml version="1.0" encoding="UTF-8"?>\n' + good,
+    'xml line, single quotes': "<?xml version='1.0' encoding='UTF-8' standalone='no' ?>" + good,
+    version: good.replace(' viewBox', ' version="1.1" viewBox'),
+    'version last': good.replace('76 76">', "76 76\" version='1.1'>"),
+    'one fallback font': good.replace('"Desk Tall"', '"Desk Tall, sans-serif"'),
+    'quoted, with two': good.replace('"Desk Tall"', "\"'Desk Tall', Arial, sans-serif\""),
+    'single quotes outside': good.replace('"Desk Tall"', "'\"Desk Tall\", Impact'"),
+  };
+  for (const [name, svg] of Object.entries(slips)) {
+    assert.ok(check(svg).length, `${name}: refused as it is`);
+    assert.deepEqual(check(mend(svg)), [], name);
+  }
+  assert.equal(mend(good), good, 'a good one is left alone');
+  const still = {
+    'another font first': good.replace('"Desk Tall"', '"Arial, Desk Tall"'),
+    'a doctype': '<!DOCTYPE svg>' + good,
+    'an entity': '<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY x "y">]>' + good,
+    'a stylesheet line': '<?xml-stylesheet href="https://evil.example/x.css"?>' + good,
+    'two xml lines': '<?xml version="1.0"?><?xml version="1.0"?>' + good,
+    'something hidden in the xml line': '<?xml <script>alert(1)</script> ?>' + good,
+    'a version on something else': good.replace('<text', '<text version="1.1"'),
+    'a version that is no number': good.replace(' viewBox', ' version="url(#a)" viewBox'),
+    italics: good.replace(' font-size', ' font-style="italic" font-size'),
+    dashes: good.replace('</svg>', '<path d="M0 0" stroke-dasharray="2 1"/></svg>'),
+  };
+  for (const [name, svg] of Object.entries(still)) assert.ok(check(mend(svg)).length, name);
+  for (const nasty of [' '.repeat(13900), '<svg' + ' version'.repeat(1700), '<?xml' + '?'.repeat(13900), ' font-family="' + ' '.repeat(13900) + 'x"', ' font-family='.repeat(1050), '<svg ' + ' version= '.repeat(1390)]) {
+    const t0 = Date.now();
+    mend(nasty, 'sticker');
+    assert.ok(Date.now() - t0 < 100, `${nasty.slice(0, 20)}: ${Date.now() - t0} ms`);
+  }
+});

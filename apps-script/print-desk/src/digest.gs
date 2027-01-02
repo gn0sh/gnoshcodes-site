@@ -68,6 +68,11 @@ function collectDigest_() {
     seenBefore = {};
   }
 
+  let failed = null;
+  const mailsFailed = function () {
+    return (failed = failed || proofMailsFailed_());
+  };
+
   const known = {};
   tickets.readRecords().forEach(function (t) {
     const n = Number(t.ticket);
@@ -75,12 +80,12 @@ function collectDigest_() {
     known[n] = true;
     if (String(t.sys_owner_notified_at) === '') {
       if (d.newTickets.length < max) {
-        d.newTickets.push({ n: n, row: t._row, kind: String(t.kind), title: cleanText_(t.title), folder: driveFolderLink_(t.sys_folder_id) });
+        d.newTickets.push({ n: n, row: t._row, kind: String(t.kind), title: cleanText_(t.title), folder: driveFolderLink_(t.sys_folder_id), ideas: proofUnderway_(t) });
       } else {
         d.moreTickets += 1;
       }
     }
-    proofDigest_(d, seenBefore, n, t);
+    proofDigest_(d, seenBefore, n, t, mailsFailed);
     const note = String(t.ready_note);
     const cost = String(t.filament_cost);
     if (note || cost) {
@@ -193,6 +198,10 @@ function digestBody_(d) {
       lines.push('- #' + t.n + ' ' + (KINDS.indexOf(t.kind) >= 0 ? t.kind : 'other') + ', title from the requester:');
       lines.push('    > ' + excerpt_(t.title));
       if (t.folder) lines.push('    Files: ' + t.folder);
+      const above = d.needsYou.some(function (m) {
+        return m.n === t.n;
+      });
+      if (t.ideas && !above) lines.push('    AI ideas: nothing for you yet.');
     });
     if (d.moreTickets) lines.push('- and ' + d.moreTickets + ' more (next digest).');
     lines.push('');

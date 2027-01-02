@@ -2,10 +2,11 @@
  * AI proofs (§18, ADR 0003): a request without a file can ask for three drawings. tick hands it to Claude's batch service and
  * collects the answer on a later run, so nothing waits while Claude draws. The person picks one, asks for a change (three rounds
  * at most) or asks for Brian. Nothing here prints, and nothing is approved without the person's own click.
- * - Off unless the owner saved an AI key and PROOFS_OPEN is unset, blank or true. Off, the desk works as it did before: the
- *   columns and the tab below exist only once a key was saved.
+ * - Off unless the owner saved an AI key, and then for the owner's own tests only, until the owner opens it to everyone (proofsMode_).
+ *   Without a key the desk works as it did before: the columns and the tab below exist only once a key was saved.
  * - Claude gets the kind, title, size, colors, description and, for a change, the chosen drawing and the change text. Never the
- *   name, email, ticket number, files, or anything from another ticket. What it sends back is data: checked, never followed.
+ *   name, email, files, or anything from another ticket. What it sends back is data: checked, never followed. The ticket number is only
+ *   the label on the envelope (custom_id), so an answer can't land on another ticket.
  * - State lives in the ticket row (PROOF_TICKET_COLUMNS). Only tick acts on `drawing`; only the page's actions act on `waiting`.
  */
 
@@ -29,6 +30,9 @@ const PROOF_LIMITS = {
   askStaleMs: 60 * 60 * 1000, // asked, but the run died before it wrote the batch id down: ask again after an hour
   batchMaxMs: 26 * 60 * 60 * 1000, // the service gives up after 24 hours
   waitMaxMs: 3 * 24 * 60 * 60 * 1000, // nothing after three days (service down, daily cap): Brian takes it
+  busyMs: 4 * 60 * 60 * 1000, // 429 for this long is no busy minute: the key's limit or the credits are used up
+  errorWaitS: 60 * 60, // a ticket whose step broke (a tab, Drive) is left alone for an hour
+  idleMs: 7 * 24 * 60 * 60 * 1000, // ideas nobody answered for a week: one line for Brian
   cacheS: 21600,
   missingS: 240, // a drawing that couldn't be read isn't looked up again for this long
 };
@@ -61,8 +65,10 @@ const PROOF_PROMPT = [
   '',
   'Drawing rules:',
   '- viewBox is "0 0 W H" in real millimeters. Use the size they gave; if they gave none, choose a sensible one. No width or height on the svg itself.',
-  '- Allowed elements: svg, g, path, circle, ellipse, rect, line, polyline, polygon, text, tspan. Nothing else: no style, defs, gradients, filters, clip paths, masks, patterns, images, links, scripts or comments. Put every fill and stroke on the element or its group as a plain #rrggbb color or none. No opacity.',
-  '- Words go in <text> with font-family "Desk Tall" (heavy condensed capitals) or "Desk Round" (friendly bold sans). No other fonts. Leave room: a capital letter is about 0.45 of the font size wide in Desk Tall and 0.75 in Desk Round. Words must stay inside the artwork.',
+  '- Allowed elements: svg, g, path, circle, ellipse, rect, line, polyline, polygon, text, tspan. Nothing else: no style, defs, gradients, filters, clip paths, masks, patterns, images, links, scripts or comments. Put every fill and stroke on the element or its group as a plain #rrggbb color or none.',
+  '- Allowed settings: {settings}. Nothing else. One element or setting that is not on these two lists, and the whole set is thrown away.',
+  '- Slips that have the same end: an <?xml ...?> or doctype line, version, class, style, preserveAspectRatio, xml:space, stroke-dasharray (draw stitches as short separate lines), opacity of any kind, font-style, a fallback font ("Desk Tall" alone, never "Desk Tall, sans-serif"), color names, rgb(), short colors (#ffffff, never #fff), commas in the viewBox, and any id other than "cut". In words, type accents and apostrophes as they are, and write & as &amp;.',
+  '- Words go in <text>, each with font-family "Desk Tall" (heavy condensed capitals) or "Desk Round" (friendly bold sans). No other fonts. Leave room: a capital letter is about 0.45 of the font size wide in Desk Tall and 0.75 in Desk Round. Words must stay inside the artwork.',
   '- Keep each svg under 12,000 characters.',
   '',
   'What the thing is decides the rest:',
@@ -94,11 +100,21 @@ const PROOF_ANSWER_SCHEMA = {
 
 // ---------------------------------------------------------------------------------------------- on or off
 
-/** A key is saved and PROOFS_OPEN is unset, blank or `true` (anything else, a typo included, is off). */
-function proofsOpen_() {
-  if (!String(getProp_(PROP.AI_KEY) || '').trim()) return false;
-  const open = getProp_(PROP.PROOFS_OPEN);
-  return open === null || ['', 'true'].indexOf(String(open).trim().toLowerCase()) >= 0;
+/**
+ * Who may use AI ideas: 'none' (no key is saved), 'test' (only the owner's own tests: where saving the first key leaves it), 'everyone' (the
+ * form offers them) or 'off'. Any other word in PROOFS_OPEN, a typo included, is off.
+ */
+function proofsMode_() {
+  if (!String(getProp_(PROP.AI_KEY) || '').trim()) return 'none';
+  const who = String(getProp_(PROP.PROOFS_OPEN) || '').trim().toLowerCase();
+  if (!who) return 'test';
+  return who === 'test' || who === 'everyone' ? who : 'off';
+}
+
+/** What was started is finished, also after the desk went back to tests only. */
+function proofsRunning_() {
+  const who = proofsMode_();
+  return who === 'test' || who === 'everyone';
 }
 
 /** The tickets table if it has the proof columns, else null. Silent on a desk without a key; with one, a missing column is logged. */
@@ -114,10 +130,35 @@ function proofTickets_() {
   return null;
 }
 
-/** The day's limit. Unlike limit_ (§5.1), 0 means 0: it is a way to stop spending. */
-function proofSetLimit_() {
-  const raw = String(getProp_('LIMIT_PROOF_SETS_PER_DAY') || '').trim();
-  return /^\d{1,4}$/.test(raw) ? Number(raw) : LIMIT_DEFAULTS.LIMIT_PROOF_SETS_PER_DAY;
+/** LIMIT_PROOF_SETS_PER_DAY or LIMIT_PROOF_SETS_PER_MONTH. Unlike limit_ (§5.1), 0 means 0: it is a way to stop spending. */
+function proofSetLimit_(name) {
+  const raw = String(getProp_(name) || '').trim();
+  return /^\d{1,4}$/.test(raw) ? Number(raw) : LIMIT_DEFAULTS[name];
+}
+
+/** PROOF_MONTH: {month: 'yyyy-MM', sets}, the month's count beside DAY_COUNTERS. A new month or an unreadable value starts from zero. */
+function proofMonth_() {
+  const month = todayLocal_().slice(0, 7);
+  let c = null;
+  try {
+    c = JSON.parse(getProp_(PROP.PROOF_MONTH) || 'null');
+  } catch (err) {
+    c = null;
+  }
+  return { month: month, sets: c && c.month === month && Number(c.sets) > 0 ? Number(c.sets) : 0 };
+}
+
+/** Counts a set (1), or gives it back (-1), for the day and the month. The caller holds the script lock. */
+function countProofSets_(by) {
+  bumpDayCounter_('proofSets', by);
+  const m = proofMonth_();
+  setProp_(PROP.PROOF_MONTH, JSON.stringify({ month: m.month, sets: Math.max(0, m.sets + by) }));
+}
+
+/** 'month' or 'day' when that limit is reached, else ''. */
+function proofSetsFull_() {
+  if (proofMonth_().sets >= proofSetLimit_('LIMIT_PROOF_SETS_PER_MONTH')) return 'month';
+  return (Number(dayCounters_().proofSets) || 0) >= proofSetLimit_('LIMIT_PROOF_SETS_PER_DAY') ? 'day' : '';
 }
 
 /** The script lock, and everything written under it reaches the Sheet before it is let go: the next holder reads the truth. */
@@ -129,8 +170,13 @@ function withProofLock_(fn) {
   });
 }
 
+/** The form offers ideas: open to everyone, and the Sheet has what they need. */
 function proofsOn_() {
-  return proofsOpen_() && !!proofTickets_() && !!SpreadsheetApp.getActiveSpreadsheet().getSheetByName('proofs');
+  return proofsMode_() === 'everyone' && proofsReady_();
+}
+
+function proofsReady_() {
+  return !!proofTickets_() && !!SpreadsheetApp.getActiveSpreadsheet().getSheetByName('proofs');
 }
 
 /** Adds the proof columns and the proofs tab (setup, and saving a key). Never touches what is there. */
@@ -187,6 +233,7 @@ function proofStartCells_(r) {
 function tickProofs_(deadline) {
   const t = proofTickets_();
   if (!t) return;
+  const cache = CacheService.getScriptCache();
   // Someone's first set goes before anyone's change round, so a busy day can't keep a new person out.
   const all = t.readRecords().filter(function (rec) {
     return String(rec.proof_state) === PROOF_STATE.drawing;
@@ -202,11 +249,12 @@ function tickProofs_(deadline) {
   due.forEach(function (rec) {
     if (timeUp_(deadline)) return;
     const n = Number(rec.ticket);
-    if (!Number.isInteger(n) || n < 1 || proofClosed_(rec)) return;
+    if (!Number.isInteger(n) || n < 1 || proofClosed_(rec) || cache.get('proofwait:' + n)) return;
     try {
       proofStep_(t, n, rec);
     } catch (err) {
       if (isDeskError_(err) && err.deskCode === 'BUSY') return;
+      cache.put('proofwait:' + n, '1', PROOF_LIMITS.errorWaitS);
       logEvent_({ level: 'error', action: 'proofs', ticket: n, code: 'PROOF_ERROR', detail: err && err.httpStatus ? 'HTTP ' + err.httpStatus : 'error' });
     }
   });
@@ -218,7 +266,7 @@ function proofClosed_(rec) {
 }
 
 function proofStep_(t, n, rec) {
-  if (!proofsOpen_()) return proofToBrian_(t, n, rec, 'Ideas are switched off.', true);
+  if (!proofsRunning_()) return proofToBrian_(t, n, rec, 'Ideas are switched off.', true);
   const since = Number(rec.sys_proof_since) || 0;
   if (since && Date.now() - since > PROOF_LIMITS.waitMaxMs) return proofToBrian_(t, n, rec, 'No drawing came back for three days.', true);
   const asked = Number(rec.sys_proof_asked) || 0;
@@ -227,12 +275,17 @@ function proofStep_(t, n, rec) {
   return proofAsk_(t, n, rec);
 }
 
+/** The label on the envelope. Checked when the answer comes back: a batch id is a Sheet cell, and cells can be swapped. */
+function proofCustomId_(n, rec) {
+  return 'ticket-' + n + '-set-' + Number(rec.proof_round);
+}
+
 /** Hands one set to the batch service. The ask is marked first, so a run that dies in between can't ask twice right away. */
 function proofAsk_(t, n, rec) {
   if (!deskOpenSetting_()) return undefined; // DESK_OPEN false: nothing new is asked while the desk is closed
   const text = proofRequestText_(rec);
   if (!text) {
-    logEvent_({ level: 'warn', action: 'proofs', ticket: n, code: 'PROOF_BASE_MISSING', detail: 'the picked drawing could not be read; tried again next time' });
+    logSpell_('proofbase:' + n, { level: 'warn', action: 'proofs', ticket: n, code: 'PROOF_BASE_MISSING', detail: 'the picked drawing could not be read; tried again every run' });
     return undefined;
   }
   const claim = withProofLock_(function () {
@@ -241,13 +294,17 @@ function proofAsk_(t, n, rec) {
     if (String(now.sys_proof_asked) !== String(rec.sys_proof_asked)) return null;
     const tries = Number(now.sys_proof_tries) || 0;
     if (tries >= PROOF_LIMITS.tries) return { spent: true };
-    if ((Number(dayCounters_().proofSets) || 0) >= proofSetLimit_()) return { full: true };
-    bumpDayCounter_('proofSets', 1);
+    const full = proofSetsFull_();
+    if (full) return { full: full };
+    countProofSets_(1);
     setProofCells_(t, n, now._row, { sys_proof_asked: Date.now(), sys_proof_tries: tries + 1 });
     return { rec: now, tries: tries };
   });
   if (!claim) return undefined;
   if (claim.spent) return proofToBrian_(t, n, rec, 'The drawing failed twice.', true);
+  if (claim.full === 'month') {
+    return proofToBrian_(t, n, rec, "This month's " + proofSetLimit_('LIMIT_PROOF_SETS_PER_MONTH') + ' sets of AI ideas are used up.', true);
+  }
   if (claim.full) {
     warnOnce_('proofcap', todayLocal_(), { level: 'warn', action: 'proofs', code: 'PROOF_DAY_FULL', detail: 'the rest wait for tomorrow' });
     return undefined;
@@ -255,12 +312,12 @@ function proofAsk_(t, n, rec) {
   const res = aiFetch_('post', AI_BATCH_URL, {
     requests: [
       {
-        custom_id: 'set',
+        custom_id: proofCustomId_(n, claim.rec),
         params: {
           model: PROOF_MODEL,
           max_tokens: PROOF_MAX_TOKENS,
           output_config: { effort: PROOF_EFFORT, format: { type: 'json_schema', schema: PROOF_ANSWER_SCHEMA } },
-          system: PROOF_PROMPT,
+          system: PROOF_PROMPT.replace('{settings}', PROOF_ATTRS.join(', ')),
           messages: [{ role: 'user', content: text }],
         },
       },
@@ -269,18 +326,21 @@ function proofAsk_(t, n, rec) {
   const id = res.body && typeof res.body.id === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(res.body.id) ? res.body.id : '';
   if (res.code === 200 && id) {
     setProofCells_(t, n, rec._row, { sys_proof_batch: id });
+    CacheService.getScriptCache().remove('proofbusy:429');
     logEvent_({ level: 'info', action: 'proofs', ticket: n, code: 'PROOF_ASKED', detail: 'set ' + Number(claim.rec.proof_round) });
     return undefined;
   }
-  logEvent_({ level: 'warn', action: 'proofs', ticket: n, code: 'PROOF_ASK_FAILED', detail: 'HTTP ' + res.code + ' ' + aiErrorType_(res.body) });
+  const failed = { level: 'warn', action: 'proofs', ticket: n, code: 'PROOF_ASK_FAILED', detail: 'HTTP ' + res.code + ' ' + aiErrorType_(res.body) };
   if (res.code === 429 || res.code === 529) {
     // Surely not taken: it doesn't count, and the next run asks again.
     withProofLock_(function () {
-      bumpDayCounter_('proofSets', -1);
+      countProofSets_(-1);
       setProofCells_(t, n, rec._row, { sys_proof_asked: '', sys_proof_tries: claim.tries || '' });
     });
-    return undefined;
+    const since = logSpell_('proofbusy:' + res.code, failed);
+    return res.code === 429 && Date.now() - since >= PROOF_LIMITS.busyMs ? proofTurnedAway_(t, n, rec, res.code) : undefined;
   }
+  logEvent_(failed);
   if (res.code === 0 || res.code >= 500) {
     // No clear answer: the service may have taken it, and will bill it. The day count and the mark stay, so it is asked again in an hour at
     // the earliest; only the try is given back, so an outage doesn't send tickets to Brian.
@@ -293,6 +353,17 @@ function proofAsk_(t, n, rec) {
 /** A key or credit problem: nothing the requester or a second try can change. */
 function proofTurnedAway_(t, n, rec, code) {
   return proofToBrian_(t, n, rec, 'Claude turned the request away (HTTP ' + code + '). Check the AI key and the credits.', true);
+}
+
+/**
+ * A set that couldn't be collected. A key or credit problem is Brian's; another clear no is a failed try; anything else (busy, down, no answer) is
+ * looked for again on the next run, and logged once per ticket and code.
+ */
+function proofNotCollected_(t, n, rec, code) {
+  if (code === 401 || code === 403) return proofTurnedAway_(t, n, rec, code);
+  if (code >= 400 && code < 500 && code !== 429) return proofFailed_(t, n, rec, 'collecting it: HTTP ' + code);
+  logSpell_('proofget:' + n + ':' + code, { level: 'warn', action: 'proofs', ticket: n, code: 'PROOF_COLLECT_FAILED', detail: 'HTTP ' + code + '; tried again every run' });
+  return undefined;
 }
 
 /**
@@ -332,23 +403,23 @@ function proofCollect_(t, n, rec, asked) {
   if (!/^[A-Za-z0-9_-]{1,120}$/.test(batch)) return proofFailed_(t, n, rec, 'bad id');
   const url = AI_BATCH_URL + '/' + batch;
   const res = aiFetch_('get', url);
-  if (res.code === 401 || res.code === 403) return proofTurnedAway_(t, n, rec, res.code);
-  if (res.code === 404) return proofFailed_(t, n, rec, 'batch gone');
-  if (res.code !== 200 || !res.body) return undefined; // not reachable: look again next time
+  if (res.code !== 200 || !res.body) return proofNotCollected_(t, n, rec, res.code);
   if (res.body.processing_status !== 'ended') {
     return asked && Date.now() - asked > PROOF_LIMITS.batchMaxMs ? proofFailed_(t, n, rec, 'never finished') : undefined;
   }
   const out = aiFetch_('get', url + '/results');
-  if (out.code === 401 || out.code === 403) return proofTurnedAway_(t, n, rec, out.code);
-  if (out.code !== 200) return undefined;
-  const answer = proofAnswer_(out.text, String(rec.sys_proof_kind));
-  if (answer.person) return proofToBrian_(t, n, rec, answer.person, false);
-  if (answer.failed) return proofFailed_(t, n, rec, answer.failed);
-  return proofSave_(t, n, rec, answer);
+  if (out.code !== 200) return proofNotCollected_(t, n, rec, out.code);
+  const answer = proofAnswer_(out.text, String(rec.sys_proof_kind), proofCustomId_(n, rec));
+  if (answer.person) proofToBrian_(t, n, rec, answer.person, false);
+  else if (answer.failed) proofFailed_(t, n, rec, answer.failed);
+  else proofSave_(t, n, rec, answer);
+  // Last, so a set that has to be collected again is not counted twice. This is most of what a set costs.
+  if (answer.tokens) logEvent_({ level: 'info', action: 'proofs', ticket: n, code: 'PROOF_TOKENS', detail: 'set ' + Number(rec.proof_round) + ': ' + answer.tokens + ' output tokens' });
+  return undefined;
 }
 
-/** Reads the results file: {person: why}, {failed: code} or {kind, proofs: [{name, note, svg, size}]}. */
-function proofAnswer_(text, wanted) {
+/** Reads our line of the results file: {person: why}, {failed: code} or {kind, proofs: [{name, note, svg, size}]}, each with the output tokens it took. */
+function proofAnswer_(text, wanted, customId) {
   let line = null;
   String(text)
     .split('\n')
@@ -356,11 +427,18 @@ function proofAnswer_(text, wanted) {
       if (!s.trim()) return;
       try {
         const r = JSON.parse(s);
-        if (r && r.custom_id === 'set') line = r.result;
+        if (r && r.custom_id === customId) line = r.result;
       } catch (err) {
         // Not our line.
       }
     });
+  const answer = proofResult_(line, wanted);
+  const used = line && line.message && line.message.usage ? Number(line.message.usage.output_tokens) : 0;
+  answer.tokens = Number.isInteger(used) && used > 0 ? used : 0;
+  return answer;
+}
+
+function proofResult_(line, wanted) {
   if (!line || line.type !== 'succeeded' || !line.message) return { failed: line && /^[a-z]{1,20}$/.test(String(line.type)) ? line.type : 'no answer' };
   const msg = line.message;
   if (msg.stop_reason === 'refusal') return { person: 'Claude declined to draw this one.' };
@@ -381,13 +459,26 @@ function proofAnswer_(text, wanted) {
   const proofs = [];
   let refused = '';
   a.proofs.forEach(function (p) {
-    const svg = p && typeof p.svg === 'string' ? proofMend(p.svg.trim(), kind) : '';
-    const check = proofCheck(svg, kind);
+    let svg = p && typeof p.svg === 'string' ? proofMend(p.svg.trim(), kind) : '';
+    let check = proofCheck(svg, kind);
+    if (!check.bad.length) {
+      svg = proofFile_(svg, check.size);
+      check = proofCheck(svg, kind);
+    }
     const name = p ? proofLine_(p.name, PROOF_LIMITS.nameMax) : '';
     if (check.bad.length || !name) refused = refused || 'drawing refused: ' + (check.bad[0] || 'no name');
     else proofs.push({ name: name, note: proofLine_(p.note, PROOF_LIMITS.noteMax), svg: svg, size: check.size });
   });
   return refused ? { failed: refused } : { kind: kind, proofs: proofs };
+}
+
+/** A checked drawing as a file that opens at its real size in other programs: xmlns, and width and height in mm from the viewBox. */
+function proofFile_(svg, size) {
+  const mm = size.split(' x ');
+  return svg.replace(/^<svg([^<>]*)>/, function (all, settings) {
+    const rest = settings.replace(/[ \t\r\n](?:xmlns|width|height)[ \t\r\n]*=[ \t\r\n]*(?:"[^"<>]*"|'[^'<>]*')/g, '');
+    return '<svg xmlns="' + PROOF_SVG_NS + '" width="' + mm[0] + 'mm" height="' + mm[1] + 'mm"' + rest + '>';
+  });
 }
 
 /** One line of plain text from the AI, for the Sheet, the page and Brian's email. */
@@ -401,6 +492,10 @@ function proofLine_(value, max) {
 
 /** Saves the three drawings in the ticket's folder, then shows them: rows, `waiting` and the email in that order. */
 function proofSave_(t, n, rec, answer) {
+  // All three are needed below. A tab that lost a header stops it here, before there are files that nothing would point at.
+  requireProofTable_();
+  requireTable_('uploads');
+  requireTable_('outbox');
   const folderId = proofFolder_(t, n, rec);
   if (!folderId) return proofToBrian_(t, n, rec, "The ticket's Drive folder is missing.", true);
   const round = Number(rec.proof_round);
@@ -470,7 +565,7 @@ function proofShow_(t, n, rec, kind, round, files) {
     });
     const mailId = proofMailId_(n, round);
     setProofCells_(t, n, now._row, {
-      proof_state: PROOF_STATE.waiting, sys_proof_kind: kind, sys_proof_batch: '', sys_proof_asked: '', sys_proof_tries: '', sys_proof_since: '',
+      proof_state: PROOF_STATE.waiting, sys_proof_kind: kind, sys_proof_batch: '', sys_proof_asked: '', sys_proof_tries: '', sys_proof_since: Date.now(),
     });
     t.setByKey('ticket', n, now._row, { last_activity_at: cellTime_() });
     return mailId;
@@ -571,7 +666,7 @@ function proofSvg_(rec) {
     cache.put('proofgone:' + id, '1', PROOF_LIMITS.missingS);
     return '';
   }
-  const svg = res.getContentText();
+  const svg = res.getContentText('UTF-8'); // named, because Drive's answer for a file doesn't say
   if (svg.length > PROOF_MAX_CHARS) return '';
   cacheProofSvg_(id, svg);
   return svg;
@@ -724,7 +819,7 @@ function actionProofChange_(req) {
   return proofAction_(req, true, true, function (t, n, now, proof, text, id) {
     const round = Number(now.proof_round) || 1;
     if (String(now.proof_state) !== PROOF_STATE.waiting || round >= PROOF_LIMITS.sets) return null;
-    const open = proofsOpen_();
+    const open = proofsRunning_();
     const at = cellTime_();
     requireTable_('messages').append({
       ticket: n,
@@ -766,16 +861,43 @@ function actionProofPerson_(req) {
 
 // ---------------------------------------------------------------------------------------------- digest
 
-/** Adds ticket `rec` to the digest's "Ready to make" or "Needs you" list, once per state (DIGEST_SEEN). */
-function proofDigest_(d, seenBefore, n, rec) {
+/** Ideas are being drawn, or the person has them: nothing for Brian to do. */
+function proofUnderway_(rec) {
   const state = String(rec.proof_state || '');
-  if ((state !== PROOF_STATE.approved && state !== PROOF_STATE.person) || proofClosed_(rec)) return;
+  return state === PROOF_STATE.drawing || state === PROOF_STATE.waiting;
+}
+
+/** {'1101:set 1': true} for every "three ideas are ready" email the desk gave up on. */
+function proofMailsFailed_() {
+  const out = {};
+  const t = openTable_('outbox', ['kind', 'ticket', 'ref', 'status']);
+  (t ? t.readRecords() : []).forEach(function (r) {
+    if (String(r.kind) === 'proofs' && String(r.status) === 'failed') out[Number(r.ticket) + ':' + String(r.ref)] = true;
+  });
+  return out;
+}
+
+/** Why ideas that are out with the person need Brian after all, or ''. */
+function proofStuck_(n, rec, mailsFailed) {
+  if (mailsFailed()[n + ':set ' + Number(rec.proof_round)]) return 'Three ideas are ready, but the email about them could not be sent. Let them know yourself.';
+  const since = Number(rec.sys_proof_since) || 0;
+  return since && Date.now() - since >= PROOF_LIMITS.idleMs ? 'The ideas have waited a week for an answer. Ask them, or close the ticket.' : '';
+}
+
+/** Adds ticket `rec` to the digest's "Ready to make" or "Needs you" list, once per state (DIGEST_SEEN). mailsFailed: proofMailsFailed_, read once. */
+function proofDigest_(d, seenBefore, n, rec, mailsFailed) {
+  const state = String(rec.proof_state || '');
+  if (!state || state === PROOF_STATE.drawing || proofClosed_(rec)) return;
+  const stuck = state === PROOF_STATE.waiting ? proofStuck_(n, rec, mailsFailed) : '';
+  if (state === PROOF_STATE.waiting && !stuck) return;
   const key = 'p:' + n;
-  d.seen[key] = sha256Hex_(JSON.stringify([state, String(rec.proof_pick), String(rec.proof_why)])).slice(0, 16);
+  // A set that is stuck is one line, whichever reason comes first.
+  const facts = stuck ? [state, Number(rec.proof_round)] : [state, String(rec.proof_pick), String(rec.proof_why)];
+  d.seen[key] = sha256Hex_(JSON.stringify(facts)).slice(0, 16);
   if (seenBefore[key] === d.seen[key]) return;
   const folder = driveFolderLink_(rec.sys_folder_id);
-  if (state === PROOF_STATE.person) {
-    const why = String(rec.proof_why);
+  if (state !== PROOF_STATE.approved) {
+    const why = stuck || String(rec.proof_why);
     const at = why.indexOf(PROOF_SAYS);
     d.needsYou.push({
       n: n,

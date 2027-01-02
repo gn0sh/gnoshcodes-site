@@ -100,6 +100,19 @@ function warnOnce_(cacheKey, value, entry) {
   logEvent_(entry);
 }
 
+/**
+ * Logs something that keeps happening as one line per spell: silent again until it stayed away for six hours (the longest the cache
+ * remembers). Returns when this spell began, in ms.
+ */
+function logSpell_(key, entry) {
+  const cache = CacheService.getScriptCache();
+  const before = Number(cache.get(key)) || 0;
+  const since = before || Date.now();
+  cache.put(key, String(since), 21600);
+  if (!before) logEvent_(entry);
+  return since;
+}
+
 // ---------------------------------------------------------------------------------------------- step 1: status diff
 
 /**

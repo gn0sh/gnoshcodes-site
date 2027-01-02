@@ -274,7 +274,8 @@ test('onOpen adds the Print desk menu (and never throws); sendNow runs tick', ()
       items: [
         { caption: 'Set up the desk', functionName: 'setupDesk' },
         { caption: 'Set or change the PIN', functionName: 'changeDeskPin' },
-        { caption: 'AI ideas: key, on or off', functionName: 'changeAiKey' },
+        { caption: 'AI ideas: key, and who can use them', functionName: 'changeAiKey' },
+        { caption: 'AI ideas: draw me a test', functionName: 'drawTestIdeas' },
         { caption: 'Send emails now', functionName: 'sendNow' },
         { caption: 'Unlock the gate', functionName: 'unlockGate' },
       ],

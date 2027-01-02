@@ -61,6 +61,7 @@ export function createDevServer({ port = 8787, pin = process.env.DEV_PIN || TEST
   if (ideas) {
     h.setActiveUser(OWNER_EMAIL);
     h.fn('saveAiKey')(FAKE_AI_KEY);
+    h.fn('setAiIdeas')('everyone');
     h.setActiveUser('');
   }
 
@@ -164,7 +165,7 @@ export function createDevServer({ port = 8787, pin = process.env.DEV_PIN || TEST
         return sendJson(res, { ok: true });
       }
       if (url.pathname === '/__dev/ideas' && req.method === 'POST') {
-        h.props.api.setProperty('PROOFS_OPEN', url.searchParams.get('on') === '1' ? 'true' : 'false');
+        h.props.api.setProperty('PROOFS_OPEN', url.searchParams.get('on') === '1' ? 'everyone' : 'off');
         return sendJson(res, { ok: true });
       }
       if (url.pathname === '/__dev/clock' && req.method === 'POST') {

@@ -241,8 +241,11 @@ class FakeHttpResponse {
   getResponseCode() {
     return this._status;
   }
-  getContentText() {
-    return this._body.toString('utf8');
+  /** Without a charset Apps Script goes by the answer's own header. A file read from Drive names none there; here that means Latin-1, the worst case. */
+  getContentText(charset) {
+    const type = this._headers['Content-Type'] ?? '';
+    const name = charset ?? /charset=([\w-]+)/i.exec(type)?.[1] ?? (/json/i.test(type) ? 'utf-8' : 'latin1');
+    return this._body.toString(/^utf-?8$/i.test(name) ? 'utf8' : 'latin1');
   }
   getContent() {
     return toSigned(this._body);

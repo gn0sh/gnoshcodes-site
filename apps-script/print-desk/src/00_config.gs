@@ -69,6 +69,7 @@ const LIMIT_DEFAULTS = {
   LIMIT_OWNER_MAILS_PER_DAY: 15,
   LIMIT_UPLOAD_STARTS_PER_DAY: 80, // 15 tickets x 4 files + 20 restarts (§5.1)
   LIMIT_PROOF_SETS_PER_DAY: 12, // sets of three AI drawings, for the whole desk (§18.2)
+  LIMIT_PROOF_SETS_PER_MONTH: 120,
 };
 
 /** LIMIT_UPLOAD_STARTS_PER_DAY above this is read as this (§5.1, §8.1.1 I-START: keeps starts inside F3/F4). */
@@ -106,7 +107,8 @@ const PROP = {
   TICK_RUNNING_AT: 'TICK_RUNNING_AT',
   DIGEST_SEEN: 'DIGEST_SEEN',
   AI_KEY: 'AI_KEY', // written only by saveAiKey (proofs_key.gs); never logged or returned
-  PROOFS_OPEN: 'PROOFS_OPEN',
+  PROOFS_OPEN: 'PROOFS_OPEN', // who may use AI ideas: blank or test, everyone, off (proofsMode_)
+  PROOF_MONTH: 'PROOF_MONTH',
 };
 
 /**

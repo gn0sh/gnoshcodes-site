@@ -20,6 +20,7 @@ function desk() {
   h.fn('setup')();
   h.props.api.setProperty('PRINT_DESK_PIN', TEST_PIN);
   h.fn('saveAiKey')(FAKE_AI_KEY);
+  h.fn('setAiIdeas')('everyone');
   h.setActiveUser('');
   return h;
 }

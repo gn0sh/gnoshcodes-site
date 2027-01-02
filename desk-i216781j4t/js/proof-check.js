@@ -17,11 +17,23 @@ const PROOF_RULES = {
 };
 const PROOF_MAX_CHARS = 14000;
 
-/** Thickens lines that are a little too thin (down to half the limit), so a good drawing isn't thrown away for one hairline. */
+/**
+ * Puts small slips right, so a good drawing isn't thrown away for them: an <?xml ...?> first line, a version setting on the <svg>, fallback
+ * fonts behind one of ours, and lines a little too thin (down to half the limit). proofCheck still decides about what comes out.
+ */
 function proofMend(svg, kind) {
   const rule = PROOF_RULES[kind];
   if (typeof svg !== 'string' || !rule || svg.length > PROOF_MAX_CHARS) return svg;
-  return svg.replace(/([ \t\r\n]stroke-width[ \t\r\n]*=[ \t\r\n]*)(["'])(\d*\.?\d+)\2/g, function (all, head, quote, v) {
+  const mended = svg
+    .replace(/^[ \t\r\n]*<\?xml[ \t\r\n][^<>]*\?>[ \t\r\n]*/, '')
+    .replace(/^<svg[^<>]*>/, function (tag) {
+      return tag.replace(/[ \t\r\n]version[ \t\r\n]*=[ \t\r\n]*(?:"[\d.]*"|'[\d.]*')/g, '');
+    })
+    .replace(/([ \t\r\n]font-family[ \t\r\n]*=[ \t\r\n]*)(?:"([^"<>]*)"|'([^'<>]*)')/g, function (all, head, a, b) {
+      const first = (a === undefined ? b : a).split(',')[0].replace(/&quot;|&apos;|["']/g, '').trim();
+      return PROOF_FONTS.indexOf(first) < 0 ? all : head + '"' + first + '"';
+    });
+  return mended.replace(/([ \t\r\n]stroke-width[ \t\r\n]*=[ \t\r\n]*)(["'])(\d*\.?\d+)\2/g, function (all, head, quote, v) {
     return Number(v) < rule.thin && Number(v) >= rule.thin / 2 ? head + quote + rule.thin + quote : all;
   });
 }

@@ -9,7 +9,7 @@ const CACHE_TTL_MAX = 21600;
  * Keys whose read-modify-write must happen under the script lock (§7, §10; M1 security #6). Writes to them while
  * the lock mock isn't held are recorded in state.unlockedWrites, so tests can prove the lock discipline.
  */
-export const LOCKED_PROPERTY = /^(GATE_FAILS|GATE_LOCKED_UNTIL|GATE_LOCK_MAILED_AT|DAY_COUNTERS|NEXT_TICKET)$/;
+export const LOCKED_PROPERTY = /^(GATE_FAILS|GATE_LOCKED_UNTIL|GATE_LOCK_MAILED_AT|DAY_COUNTERS|PROOF_MONTH|NEXT_TICKET)$/;
 
 export function createProperties(initial = {}, { lockState = null } = {}) {
   const store = new Map(Object.entries(initial).map(([k, v]) => [k, String(v)]));

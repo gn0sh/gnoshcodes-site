@@ -351,7 +351,8 @@ function onOpen(e) {
       .createMenu('Print desk')
       .addItem('Set up the desk', 'setupDesk')
       .addItem('Set or change the PIN', 'changeDeskPin')
-      .addItem('AI ideas: key, on or off', 'changeAiKey')
+      .addItem('AI ideas: key, and who can use them', 'changeAiKey')
+      .addItem('AI ideas: draw me a test', 'drawTestIdeas')
       .addItem('Send emails now', 'sendNow')
       .addItem('Unlock the gate', 'unlockGate')
       .addToUi();

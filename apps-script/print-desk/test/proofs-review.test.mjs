@@ -11,6 +11,7 @@ function desk() {
   h.fn('setup')();
   h.props.api.setProperty('PRINT_DESK_PIN', TEST_PIN);
   h.fn('saveAiKey')(FAKE_AI_KEY);
+  h.fn('setAiIdeas')('everyone');
   h.setActiveUser('');
   return h;
 }
@@ -73,7 +74,7 @@ test('CR4: the email is queued before the page says "here they are", exactly onc
   h.run("(function () { const real = queueMail_; queueMail_ = function (k) { if (k === 'proofs') { queueMail_ = real; throw new Error('x'); } return real.apply(null, arguments); }; })()");
   tick(h);
   assert.equal(row(h, t).proof_state, 'drawing');
-  tick(h);
+  tick(h, 61);
   tick(h);
   assert.equal(row(h, t).proof_state, 'waiting');
   assert.equal(readyMails(h), 1);
@@ -82,7 +83,7 @@ test('CR4: the email is queued before the page says "here they are", exactly onc
   const u = makeTicket(b, STICKER);
   tick(b);
   b.run("(function () { const real = setProofCells_; setProofCells_ = function (t, n, r, v) { if (v.proof_state === 'waiting') { setProofCells_ = real; throw new Error('x'); } return real(t, n, r, v); }; })()");
-  for (let i = 0; i < 3; i += 1) tick(b);
+  for (let i = 0; i < 3; i += 1) tick(b, 61);
   assert.equal(row(b, u).proof_state, 'waiting');
   assert.equal(readyMails(b), 1, 'the email that was already queued is not queued again');
 });
@@ -101,7 +102,7 @@ test('CR5: an error while the rows are written never deletes drawings that a row
   };
   tick(h);
   up.appendRow = real;
-  tick(h);
+  tick(h, 61);
   h.cache.evictAll();
   assert.deepEqual(get(h, t).data.proofs.sets[0].ideas.map((i) => i.svg.length > 100), [true, true, true]);
   assert.equal(act(h, t, 'proof.pick', { pick: '1.1' }).data.proofs.state, 'approved');
@@ -197,7 +198,7 @@ test('CR12/S7: a limit of 0 sets a day means none', () => {
   assert.equal(h.claude.requests.length, 0);
   for (const [raw, n] of [['3', 3], [' 5 ', 5], ['', 12], ['lots', 12], ['-1', 12]]) {
     h.props.api.setProperty('LIMIT_PROOF_SETS_PER_DAY', raw);
-    assert.equal(h.run('proofSetLimit_()'), n, JSON.stringify(raw));
+    assert.equal(h.run("proofSetLimit_('LIMIT_PROOF_SETS_PER_DAY')"), n, JSON.stringify(raw));
   }
 });
 

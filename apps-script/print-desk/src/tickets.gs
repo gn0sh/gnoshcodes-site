@@ -38,72 +38,86 @@ function actionSubmit_(req) {
 
   const created = withScriptLock_(function () {
     const again = ticketForSession_(session.sid);
-    if (again) return { replay: again };
-    const counters = dayCounters_();
-    if (counters.tickets >= limit_('LIMIT_TICKETS_PER_DAY')) throw deskError_('RATE_LIMITED', { scope: 'day' });
-    const t = requireTable_('tickets');
-    const records = t.readRecords();
-    const email = r.email.toLowerCase();
-    const address = addressKey_(email);
-    const today = todayLocal_();
-    const tz = Session.getScriptTimeZone();
-    const recent = Date.now() - 36 * 60 * 60 * 1000;
-    const sameEmailToday = records.some(function (rec) {
-      const at = cellDate_(rec.created_at);
-      // Older rows can't be "today" in any time zone: skip them before the costly formatDate (M1 review #8).
-      if (!at || at.getTime() < recent) return false;
-      return addressKey_(rec.requester_email) === address && Utilities.formatDate(at, tz, 'yyyy-MM-dd') === today;
-    });
-    if (sameEmailToday) throw deskError_('RATE_LIMITED', { scope: 'email' });
-
-    // This Sheet is the only ticket counter (§10 step 4): never below NEXT_TICKET or an existing number.
-    let max = 0;
-    records.forEach(function (rec) {
-      const v = Number(rec.ticket);
-      if (Number.isInteger(v) && v > max) max = v;
-    });
-    const n = Math.max(intProp_(PROP.NEXT_TICKET, FIRST_TICKET), max + 1);
-    setProp_(PROP.NEXT_TICKET, n + 1);
-
-    const nonce = randomHex_(32);
-    const now = cellTime_();
-    const record = {
-      ticket: n,
-      status: 'new',
-      kind: r.kind,
-      title: r.title,
-      requester_name: r.name,
-      requester_email: r.email,
-      model_link: r.modelLink,
-      colors: r.colors.join(', '),
-      color_note: r.colorNote,
-      quantity: r.quantity,
-      size: r.size,
-      need_by: r.needBy,
-      notes: r.notes,
-      created_at: now,
-      last_activity_at: now,
-      sys_status_notified: 'new',
-      sys_status_changed_at: now,
-      sys_link_nonce: nonce,
-      sys_session_id: session.sid,
-      sys_email_sig: sig_(emailSigParts_(n, email)),
-    };
-    const row = t.append(ideas ? Object.assign(record, proofStartCells_(r)) : record);
-    bumpDayCounter_('tickets', 1);
-    claimUploads_(uploads.rows, n);
-    const mailId = queueMail_('created', n, '');
-    return { n: n, nonce: nonce, row: row, mailId: mailId };
+    return again ? { replay: again } : newTicket_(r, session.sid, uploads.rows, ideas, false);
   });
   if (created.replay) return submitReplay_(created.replay);
-
-  logEvent_({ level: 'info', action: 'submit', ticket: created.n, code: 'TICKET_CREATED' });
-  // The ticket exists from here on: problems below are logged and retried by tick, never returned.
-  afterCreate_(created.n, created.row, r.title, uploads.rows);
-  const emailed = trySendOutboxRow_(created.mailId);
+  const emailed = finishTicket_(created, r.title, uploads.rows);
   const out = { ticket: created.n, url: ticketUrl_(created.n, created.nonce), emailed: emailed, replayed: false };
   if (ideas) out.ideas = true;
   return out;
+}
+
+/** sys_session_id of a ticket the owner made with "AI ideas: draw me a test" (proofs_key.gs) starts with this. */
+const OWN_TEST_SID = 'owner-test-';
+
+/**
+ * Under the lock: the day cap, one ticket per email address per day, the number, the row and its first email. Only the owner's own test
+ * skips the address rule, and such tickets don't use up the address's one request on the form.
+ */
+function newTicket_(r, sid, uploadRows, ideas, ownTest) {
+  const counters = dayCounters_();
+  if (counters.tickets >= limit_('LIMIT_TICKETS_PER_DAY')) throw deskError_('RATE_LIMITED', { scope: 'day' });
+  const t = requireTable_('tickets');
+  const records = t.readRecords();
+  const email = r.email.toLowerCase();
+  const address = addressKey_(email);
+  const today = todayLocal_();
+  const tz = Session.getScriptTimeZone();
+  const recent = Date.now() - 36 * 60 * 60 * 1000;
+  const sameEmailToday = !ownTest && records.some(function (rec) {
+    if (String(rec.sys_session_id).indexOf(OWN_TEST_SID) === 0) return false;
+    const at = cellDate_(rec.created_at);
+    // Older rows can't be "today" in any time zone: skip them before the costly formatDate (M1 review #8).
+    if (!at || at.getTime() < recent) return false;
+    return addressKey_(rec.requester_email) === address && Utilities.formatDate(at, tz, 'yyyy-MM-dd') === today;
+  });
+  if (sameEmailToday) throw deskError_('RATE_LIMITED', { scope: 'email' });
+
+  // This Sheet is the only ticket counter (§10 step 4): never below NEXT_TICKET or an existing number.
+  let max = 0;
+  records.forEach(function (rec) {
+    const v = Number(rec.ticket);
+    if (Number.isInteger(v) && v > max) max = v;
+  });
+  const n = Math.max(intProp_(PROP.NEXT_TICKET, FIRST_TICKET), max + 1);
+  setProp_(PROP.NEXT_TICKET, n + 1);
+
+  const nonce = randomHex_(32);
+  const now = cellTime_();
+  const record = {
+    ticket: n,
+    status: 'new',
+    kind: r.kind,
+    title: r.title,
+    requester_name: r.name,
+    requester_email: r.email,
+    model_link: r.modelLink,
+    colors: r.colors.join(', '),
+    color_note: r.colorNote,
+    quantity: r.quantity,
+    size: r.size,
+    need_by: r.needBy,
+    notes: r.notes,
+    created_at: now,
+    last_activity_at: now,
+    sys_status_notified: 'new',
+    sys_status_changed_at: now,
+    sys_link_nonce: nonce,
+    sys_session_id: sid,
+    sys_email_sig: sig_(emailSigParts_(n, email)),
+  };
+  const row = t.append(ideas ? Object.assign(record, proofStartCells_(r)) : record);
+  bumpDayCounter_('tickets', 1);
+  claimUploads_(uploadRows, n);
+  const mailId = queueMail_('created', n, '');
+  return { n: n, nonce: nonce, row: row, mailId: mailId };
+}
+
+/** After the lock: the ticket exists from here on, so problems are logged and retried by tick, never returned. True if the email went out. */
+function finishTicket_(created, title, uploadRows) {
+  logEvent_({ level: 'info', action: 'submit', ticket: created.n, code: 'TICKET_CREATED' });
+  afterCreate_(created.n, created.row, title, uploadRows);
+  return trySendOutboxRow_(created.mailId);
 }
 
 function submitReplay_(ticket) {
