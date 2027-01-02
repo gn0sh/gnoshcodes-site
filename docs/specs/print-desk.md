@@ -40,9 +40,9 @@ Form
   notes, name, email. Required: kind, title, name, email; for kind "new print" a model link or model file. Colors
   are the starter palette (black, white, gray, silver, red, orange, yellow, green, blue, purple, pink, brown, gold,
   clear) until Brian lists his filaments. Below the form a privacy line reads: "We keep your name, email, request and
-  files to handle your print. Brian and his AI assistant can see them. Files are deleted 60 days after your ticket
-  closes, and your name, email and messages a year after. To have them deleted sooner, say so in a reply on your
-  ticket page."
+  files to handle your print. Brian and his AI assistant can see them. If you ask for AI ideas, Claude, an AI
+  service from Anthropic, reads your description too. Files are deleted 60 days after your ticket closes, and your
+  name, email and messages a year after. To have them deleted sooner, say so in a reply on your ticket page."
 - **AC-5** Photos are shrunk in the browser to about 2 MB or less (JPEG, long side at most 2560 px) before upload;
   the server refuses a photo over 2.5 MB or one that is not a JPEG by its first bytes.
 - **AC-6** The server refuses a model file over 25 MB (26,214,400 bytes), with a wrong extension, or whose first

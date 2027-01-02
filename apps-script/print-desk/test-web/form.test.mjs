@@ -57,6 +57,7 @@ test("client fill timer holds a submit until 15 s after the PIN", () => {
 test("privacy line below the form reads exactly as AC-4", () => {
   const text =
     "We keep your name, email, request and files to handle your print. Brian and his AI assistant can see them. " +
+    "If you ask for AI ideas, Claude, an AI service from Anthropic, reads your description too. " +
     "Files are deleted 60 days after your ticket closes, and your name, email and messages a year after. " +
     "To have them deleted sooner, say so in a reply on your ticket page.";
   assert.ok(html.includes(`<p id="privacy" class="privacy">${text}</p>`));

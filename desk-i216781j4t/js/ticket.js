@@ -236,6 +236,11 @@ export function replyErrorText(error) {
   }
 }
 
+// Words for a click that changed nothing: the ticket was closed, or another tab was faster. moved: their text went to the reply box.
+export function notAppliedText(moved) {
+  return "That wasn't sent: this ticket changed in the meantime. Here is how it is now." + (moved ? " Your words are in the reply box below, if you still want to send them." : "");
+}
+
 // Words for an error from one of the three idea buttons.
 export function proofErrorText(error) {
   const fields = (error && error.code === "VALIDATION" && error.fields) || {};
@@ -397,8 +402,18 @@ function init() {
       return proofsError(proofErrorText(res.error));
     }
     delete actIds[idKey];
-    if ($("change-form")) openChange(false); // sent, so there is no draft to keep
+    // Say "done" only when this click is the reason (the server tells). Otherwise what they typed stays theirs.
+    const applied = res.data.applied === true;
+    if (applied && $("change-form")) openChange(false);
     await show(res.data);
+    if (!applied) {
+      const moved = !!fields.body && !$("change-form") && !replyForm.hidden && !replyBox.value;
+      if (moved) {
+        replyBox.value = fields.body;
+        updateCount();
+      }
+      return proofsError(notAppliedText(moved));
+    }
     $("proofs-h").focus();
     status.textContent = done(res.data.proofs);
   }
@@ -419,7 +434,7 @@ function init() {
         box.querySelector("button").focus();
         break;
       case "pick":
-        act("proof.pick", { pick: box.getAttribute("data-idea") }, (p) => (p.state === "approved" ? "Done. You picked one." : "This ticket changed in the meantime. Here is how it is now."));
+        act("proof.pick", { pick: box.getAttribute("data-idea") }, () => "Done. You picked one.");
         break;
       case "person":
         act("proof.person", {}, () => "Done. Brian will look at it.");

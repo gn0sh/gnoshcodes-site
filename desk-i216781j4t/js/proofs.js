@@ -40,6 +40,7 @@ export const sizeText = (size) => str(size).replace(" x ", " × ") + (size ? " m
 // The sentence under the heading, for every state.
 export function stateText(p) {
   const left = p.changesLeft;
+  if (p.closed) return p.state === "approved" ? "This is the one you picked." : "This request is closed.";
   if (p.state === "drawing") {
     return p.round > 1
       ? "We're working on your change. We'll email you when the new ideas are here, usually within an hour or two."
@@ -48,7 +49,9 @@ export function stateText(p) {
   if (p.state === "approved") {
     return p.kind === "sketch" ? "Great choice. Brian will turn this sketch into a real part." : "Great choice. It's in line to be made.";
   }
+  if (p.state === "person" && p.canPick) return "We couldn't draw that change, so Brian is taking it from here. You can still pick any of the ideas below.";
   if (p.state === "person") return "Brian is taking it from here. Anything Brian should know? Write it in the reply box below.";
+  if (!p.canPick) return "The pictures can't be shown right now. Please try again later, or ask Brian.";
   if (left < 1) return "These are the last ideas. Pick the one you like, or ask Brian to take it from here.";
   return `Pick the one you like, or tell us what to change. You have ${left} ${left === 1 ? "round" : "rounds"} of changes left.`;
 }
@@ -64,7 +67,7 @@ function ideaCard(doc, idea, n, p, fonts) {
   li.append(h(doc, "p", { class: "idea-name" }, name));
   li.append(h(doc, "p", { class: "idea-note" }, str(idea.note)));
   if (idea.size && p.kind !== "sketch") li.append(h(doc, "p", { class: "idea-size" }, sizeText(idea.size)));
-  if (p.state === "waiting" && url) {
+  if (p.canPick && url) {
     const row = h(doc, "div", { class: "idea-do", "data-idea": idea.id });
     row.append(h(doc, "button", { type: "button", class: "btn btn-small", "data-act": "ask-pick", "aria-label": "Make this one: " + name }, "Make this one"));
     // Hidden until "Make this one" is pressed: one wrong tap should never order something.
@@ -105,7 +108,7 @@ function changeForm(doc, ideas) {
   set.append(eb);
   const field = h(doc, "div", { class: "field" });
   field.append(h(doc, "label", { for: "f-change" }, "What should change?"));
-  field.append(h(doc, "p", { class: "hint", id: "h-change" }, 'Say what you like and what should be different, like "I love the cat, but make it gray".'));
+  field.append(h(doc, "p", { class: "hint", id: "h-change" }, 'Say what you like and what should be different, like "I love the cat, but make it gray". The AI service reads this too, so please leave out private details.'));
   field.append(h(doc, "textarea", { id: "f-change", name: "body", rows: "4", maxlength: String(CHANGE_MAX), "aria-describedby": "h-change e-change" }));
   const ec = h(doc, "p", { id: "e-change", class: "field-error" });
   ec.hidden = true;
@@ -120,8 +123,10 @@ export function renderProofs(p, doc, fonts = null) {
   if (!p || typeof p !== "object" || !Object.hasOwn(HEADINGS, p.state)) return null;
   const sets = (Array.isArray(p.sets) ? p.sets : []).filter((s) => s && Array.isArray(s.ideas) && s.ideas.length);
   const root = h(doc, "section", { class: "card proofs proofs-" + p.state + (sets.length && p.state !== "approved" ? " proofs-wide" : ""), "aria-labelledby": "proofs-h", id: "proofs" });
-  root.append(h(doc, "h2", { id: "proofs-h", tabindex: "-1" }, HEADINGS[p.state]));
-  root.append(h(doc, "p", { class: "proofs-state" }, stateText(p)));
+  root.append(h(doc, "h2", { id: "proofs-h", tabindex: "-1" }, p.closed && p.state !== "approved" ? "Your ideas" : HEADINGS[p.state]));
+  const err = h(doc, "p", { class: "form-error", id: "proofs-error", role: "alert", tabindex: "-1" });
+  err.hidden = true;
+  root.append(err, h(doc, "p", { class: "proofs-state" }, stateText(p)));
   const all = sets.flatMap((s) => s.ideas);
 
   if (p.state === "approved") {
@@ -142,8 +147,8 @@ export function renderProofs(p, doc, fonts = null) {
     root.append(d);
   }
   const more = h(doc, "div", { class: "proofs-more" });
-  if (p.state === "waiting" && p.changesLeft > 0 && newest) more.append(changeForm(doc, newest.ideas));
-  if (p.state === "waiting" || p.state === "drawing") {
+  if (p.state === "waiting" && p.canPick && p.changesLeft > 0 && newest) more.append(changeForm(doc, newest.ideas));
+  if (!p.closed && (p.state === "waiting" || p.state === "drawing")) {
     const ask = h(doc, "div", { class: "ask" });
     ask.append(h(doc, "button", { type: "button", class: "btn btn-quiet", "data-act": "ask-person" }, "Ask Brian instead"));
     const sure = h(doc, "div", { class: "sure", role: "group", "aria-label": "Are you sure?" });
@@ -154,9 +159,6 @@ export function renderProofs(p, doc, fonts = null) {
     ask.append(sure);
     more.append(ask);
   }
-  const err = h(doc, "p", { class: "form-error", id: "proofs-error", role: "alert", tabindex: "-1" });
-  err.hidden = true;
-  more.append(err);
   root.append(more);
   return root;
 }

@@ -199,6 +199,7 @@ function init() {
     $("l-notes").textContent = on ? "Describe what you want" : "Notes";
     $("r-notes").hidden = !on;
     $("h-notes").hidden = !on;
+    $("f-notes").setAttribute("aria-describedby", on ? "h-notes e-notes" : "e-notes"); // a hidden hint would still be read aloud
   }
   $("f-ideas").addEventListener("change", showIdeas);
   $("f-modelLink").addEventListener("input", showIdeas);
@@ -465,6 +466,12 @@ function init() {
     if (sending || preparing > 0) return;
     clearErrors();
     status.textContent = "";
+    // The session first: whether ideas are offered (and so what is required) depends on it.
+    const session = loadSession();
+    if (!session) {
+      askAgain("Your session ended. Enter the PIN again and we'll carry on. What you typed is kept.");
+      return;
+    }
     const req = normalizeRequest(forServer(readRaw(form)));
     const ideas = ideasOn();
     if (ideas) req.ideas = true;
@@ -476,11 +483,6 @@ function init() {
     });
     if (!check.ok) {
       showFieldErrors(check.fields);
-      return;
-    }
-    const session = loadSession();
-    if (!session) {
-      askAgain("Your session ended. Enter the PIN again and we'll carry on. What you typed is kept.");
       return;
     }
     setSendingUi(true);

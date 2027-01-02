@@ -17,7 +17,7 @@ const fonts = await deskModule("js/fonts.js");
 const html = readFileSync(path.join(DESK_DIR, "index.html"), "utf8");
 
 const set = (round, name) => ({ round, ideas: load(name).map((p, i) => ({ id: `${round}.${i + 1}`, name: p.name, note: p.note, size: "76 x 69", svg: p.svg })) });
-const model = (over = {}) => ({ state: "waiting", kind: "sticker", round: 1, changesLeft: 3, pick: null, sets: [set(1, "1-sticker")], ...over });
+const model = (over = {}) => ({ state: "waiting", kind: "sticker", round: 1, changesLeft: 3, pick: null, canPick: (over.state || "waiting") === "waiting", closed: false, sets: [set(1, "1-sticker")], ...over });
 const draw = (over) => pr.renderProofs(model(over), fakeDoc, fonts);
 const acts = (root) => root.findAll((n) => n.getAttribute("data-act")).map((n) => n.getAttribute("data-act"));
 const decode = (url) => Buffer.from(url.split("base64,")[1], "base64").toString("utf8");
@@ -25,7 +25,13 @@ const decode = (url) => Buffer.from(url.split("base64,")[1], "base64").toString(
 test("the form offers ideas, hidden until the desk says it can, and says what the AI gets", () => {
   assert.match(html, /<div id="g-ideas" class="field ideas-ask" hidden>/);
   assert.match(html, /id="f-ideas" name="ideas" value="yes" checked aria-describedby="h-ideas"/);
-  assert.match(html, /An AI service reads your description[^<]*30 days\. It doesn't get your name, email or photos\./);
+  const hint = /id="h-ideas">([^<]*)</.exec(html)[1];
+  // S2: exactly what the service reads (proofs.gs proofRequestText_), what it doesn't get, and no promise about how long it keeps it.
+  assert.match(hint, /Claude, an AI service from Anthropic[^]*title, size, colors, color note, description and changes/);
+  assert.match(hint, /We don't send it your name, email or photos, so please don't type private details here\./);
+  assert.doesNotMatch(hint, /\d+ days/);
+  const form = draw().byClass("change")[0].textContent;
+  assert.match(form, /please leave out private details/);
   const keep = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, x) => m.set(k, x), removeItem: (k) => m.delete(k) }; };
   const a = keep(), b = keep();
   assert.equal(gate.saveSession(unlockOk.data, { storage: a, now: 0 }).ideas, false);
@@ -130,6 +136,37 @@ test("a ticket without ideas looks exactly as before; odd answers are ignored", 
   assert.equal(root.byClass("proofs").length, 1);
   const text = root.textContent;
   assert.ok(text.indexOf("Your ideas are here") < text.indexOf("Status:"), "the thing to do comes first");
+});
+
+test("CR3: a closed ticket has no buttons; a click that did nothing says so", () => {
+  for (const state of ["waiting", "drawing", "person"]) {
+    const root = draw({ state, closed: true, canPick: false });
+    assert.deepEqual(acts(root), [], state);
+    assert.match(root.textContent, /This request is closed\./);
+  }
+  const done = draw({ state: "approved", closed: true, pick: "1.2" });
+  assert.match(done.textContent, /This is the one you picked/);
+  assert.doesNotMatch(done.textContent, /in line to be made/);
+  assert.match(t.notAppliedText(false), /wasn't sent[^]*how it is now\.$/);
+  assert.match(t.notAppliedText(true), /Your words are in the reply box/);
+  for (const state of ["waiting", "approved"]) assert.equal(draw({ state }).findAll((n) => n.getAttribute("id") === "proofs-error").length, 1, state);
+});
+
+test("when a change failed on our side, earlier ideas can still be picked, and nothing else", () => {
+  const root = draw({ state: "person", canPick: true, round: 2, changesLeft: 2 });
+  assert.match(root.textContent, /We couldn't draw that change, so Brian is taking it from here\. You can still pick any of the ideas below\./);
+  assert.equal(acts(root).filter((a) => a === "ask-pick").length, 3);
+  assert.ok(!acts(root).includes("open-change") && !acts(root).includes("ask-person"));
+});
+
+test("CR8: waiting without pictures says so and still offers Brian", () => {
+  const root = draw({ sets: [], canPick: false });
+  assert.match(root.textContent, /The pictures can't be shown right now/);
+  assert.deepEqual(acts(root), ["ask-person", "person", "not-yet"]);
+});
+
+test("CR11: the hidden hint for ideas is not read aloud on an ordinary form", () => {
+  assert.match(html, /<textarea id="f-notes"[^>]*aria-describedby="e-notes"/);
 });
 
 test("errors from the idea buttons have words", () => {
