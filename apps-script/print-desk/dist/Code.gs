@@ -1871,7 +1871,7 @@ function renderRequesterMail_(kind, ticket, rec) {
     // No pictures, names or words from the AI or the requester in an email (§9, §18.5): just that they are there.
     lines = ['Three ideas are ready for ticket #' + n + '.', 'Pick one, or tell us what to change.', ''].concat(page);
   } else if (kind === 'proofs_person') {
-    lines = ['Brian is going to look at ticket #' + n + ' himself.', "We'll email you when there is news.", ''].concat(page);
+    lines = ['Brian is taking ticket #' + n + ' from here.', "We'll email you when there is news.", ''].concat(page);
   } else {
     return null;
   }

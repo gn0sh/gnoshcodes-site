@@ -328,7 +328,7 @@ test('flagged or declined: straight to Brian with the reason, and a short email 
     assert.equal(get(h, t).data.proofs.state, 'person');
     assert.ok(!JSON.stringify(get(h, t).data.proofs).includes('logo'), 'the reason is for Brian only');
     assert.equal(row(h, t).status, 'reviewing');
-    assert.match(toPat(h).at(-1).body, /^Brian is going to look at ticket #\d+ himself\./);
+    assert.match(toPat(h).at(-1).body, /^Brian is taking ticket #\d+ from here\./);
     tick(h, 61);
     assert.match(digests(h).at(-1).body, why);
     assert.equal(h.claude.requests.length, 1);

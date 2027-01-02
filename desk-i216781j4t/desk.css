@@ -159,6 +159,36 @@ input[type=file]:disabled{opacity:.6}
 .msg-body{margin-top:var(--space-1) !important;white-space:pre-wrap;overflow-wrap:anywhere}
 .thread-empty{margin:0;color:var(--ink-muted)}
 
+/* AI ideas (architecture §18.5) */
+.ideas-ask{padding:var(--space-4);border:2px dashed var(--line-strong);border-radius:var(--radius-md)}
+.ideas-ask .hint{margin-bottom:0}
+.ideas-coming{font-weight:700}
+.proofs-state{font-weight:700;margin:0 0 var(--space-4)}
+.ideas{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-5)}
+.idea{min-width:0;display:flex;flex-direction:column}
+.idea p{margin:0;overflow-wrap:anywhere}
+/* One neutral mat in both themes, so colors look the same and a white sticker edge still shows. */
+.idea-pic{display:block;width:100%;height:auto;max-height:26rem;object-fit:contain;padding:var(--space-3);background:#b9c4cc;border:1.5px solid var(--line-strong);border-radius:var(--radius-md)}
+.idea-sketch{background:#f3f0e8}
+.idea-missing{padding:var(--space-5) var(--space-3);border:2px dashed var(--line-strong);border-radius:var(--radius-md);color:var(--ink-muted)}
+.idea-name{font-family:var(--font-display);font-weight:800;font-size:19px;margin-top:var(--space-2) !important}
+.idea-size{color:var(--ink-muted);font-size:14px}
+.idea-do{margin-top:auto;padding-top:var(--space-3)}
+.sure{margin-top:var(--space-3);padding:var(--space-3);border:2px solid var(--ink);border-radius:var(--radius-md);background:var(--ground)}
+.sure p{margin:0 0 var(--space-3) !important;font-weight:700}
+.sure .btn{margin:0 var(--space-2) var(--space-2) 0}
+.earlier{margin-top:var(--space-5)}
+.earlier summary{min-height:var(--tap-min);padding:10px 0;font-weight:700;cursor:pointer}
+.earlier .ideas{margin-bottom:var(--space-5)}
+.proofs-more{display:grid;gap:var(--space-4);margin-top:var(--space-5)}
+.proofs-drawing .proofs-more:first-child{margin-top:0}
+#change-form{margin-top:var(--space-4)}
+@media (min-width:52rem){
+  .proofs-wide{margin-inline:calc((100% - min(60rem,100vw - 3rem))/2)}
+  .proofs-wide .ideas{grid-template-columns:repeat(3,1fr);gap:var(--space-4)}
+  .proofs-wide .idea-pic{aspect-ratio:1}
+}
+
 .foot{background:var(--navy-900);color:var(--cream);font-size:14px}
 .foot p{margin:0;padding:var(--space-4) 0}
 

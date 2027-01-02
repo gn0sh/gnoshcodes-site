@@ -33,8 +33,10 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PLACEHOLDER_PAGE = 'https://gnoshcodes.com/desk-SLUG/ticket.html';
 const MAX_BODY = 6_000_000;
 
+/** §6's examples, then the ones for AI ideas (§18.3): a desk answers those only after the owner saved a key. */
 export function loadContract() {
-  return JSON.parse(readFileSync(join(ROOT, 'contract', 'examples.json'), 'utf8')).examples;
+  const read = (name) => JSON.parse(readFileSync(join(ROOT, 'contract', name), 'utf8')).examples;
+  return read('examples.json').concat(read('proof-examples.json'));
 }
 
 function clone(v) {

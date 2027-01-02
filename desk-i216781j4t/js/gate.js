@@ -28,6 +28,7 @@ export function saveSession(data, opts = {}) {
     expiresAt: data.expiresAt,
     chunkSize: data.chunkSize,
     limits: data.limits || null,
+    ideas: data.ideas === true, // this desk can draw ideas (§18.3)
     unlockedAt: now,
   };
   memory = rec;

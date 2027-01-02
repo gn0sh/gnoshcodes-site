@@ -15,6 +15,11 @@
 //                                    add "lead":true for a Sheets-API write like the Lead's (fires nothing)
 //     POST /__dev/tick | /__dev/daily   run a trigger now
 //     POST /__dev/clock?minutes=N    move the desk's clock forward (e.g. past the 15 s fill time or 60-day purge)
+// - AI ideas (§18): off like a desk without a key. DEV_IDEAS=1 saves a FAKE key and answers with the pretend Claude of the tests
+//   (test/harness/claude.mjs: drawings from test/fixtures/proofs). Never use a real key here. Then also:
+//     POST /__dev/ai                 what it answers next: {"flag":"..."}, {"stop":"refusal"}, {"stop":"max_tokens"}, {"http":529}, {"fixture":"2-vinyl"};
+//                                    or {"hold":true|false} to keep a drawing "in progress"
+//     POST /__dev/ideas?on=0|1       the owner's off switch
 // The desk pages get 'self' added to their CSP connect-src when served here (dev only, dev/static.mjs); the files
 // on disk stay exactly as published.
 import http from 'node:http';
@@ -22,11 +27,12 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { listSources } from '../build.mjs';
-import { createHarness, TEST_PIN } from '../test/harness/load.mjs';
+import { createHarness, TEST_PIN, OWNER_EMAIL } from '../test/harness/load.mjs';
+import { FAKE_AI_KEY } from '../test/harness/claude.mjs';
 import { findDeskName, serveDesk } from './static.mjs';
 
 const MAX_BODY = 6_000_000;
-const TABS = new Set(['tickets', 'messages', 'uploads', 'outbox', 'log']);
+const TABS = new Set(['tickets', 'messages', 'uploads', 'outbox', 'log', 'proofs']);
 
 /** src/ with TICKET_PAGE_URL pointed at this server's own ticket page (the only source change). */
 function devSources(pageUrl) {
@@ -41,7 +47,7 @@ function devSources(pageUrl) {
   });
 }
 
-export function createDevServer({ port = 8787, pin = process.env.DEV_PIN || TEST_PIN, tickSeconds, log = () => {} } = {}) {
+export function createDevServer({ port = 8787, pin = process.env.DEV_PIN || TEST_PIN, tickSeconds, ideas = process.env.DEV_IDEAS === '1', log = () => {} } = {}) {
   const desk = findDeskName();
   const base = `http://localhost:${port}`;
   const pageFor = (origin) => `${origin}/${desk ?? 'desk-SLUG'}/ticket.html?api=${origin}/exec`;
@@ -52,6 +58,11 @@ export function createDevServer({ port = 8787, pin = process.env.DEV_PIN || TEST
   sync();
   h.fn('setup')();
   h.props.api.setProperty('PRINT_DESK_PIN', pin);
+  if (ideas) {
+    h.setActiveUser(OWNER_EMAIL);
+    h.fn('saveAiKey')(FAKE_AI_KEY);
+    h.setActiveUser('');
+  }
 
   const results = new Map();
   const cors = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
@@ -144,6 +155,16 @@ export function createDevServer({ port = 8787, pin = process.env.DEV_PIN || TEST
       }
       if ((url.pathname === '/__dev/tick' || url.pathname === '/__dev/daily') && req.method === 'POST') {
         run(url.pathname === '/__dev/tick' ? 'tick' : 'daily');
+        return sendJson(res, { ok: true });
+      }
+      if (url.pathname === '/__dev/ai' && req.method === 'POST') {
+        const a = JSON.parse(await readBody(req));
+        if ('hold' in a) h.claude.hold = a.hold === true;
+        else h.claude.next(a);
+        return sendJson(res, { ok: true });
+      }
+      if (url.pathname === '/__dev/ideas' && req.method === 'POST') {
+        h.props.api.setProperty('PROOFS_OPEN', url.searchParams.get('on') === '1' ? 'true' : 'false');
         return sendJson(res, { ok: true });
       }
       if (url.pathname === '/__dev/clock' && req.method === 'POST') {

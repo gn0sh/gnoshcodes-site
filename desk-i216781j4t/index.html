@@ -93,6 +93,11 @@
         <p id="e-title" class="field-error" hidden></p>
       </div>
 
+      <div id="g-ideas" class="field ideas-ask" hidden>
+        <div class="choice choice-any"><input type="checkbox" id="f-ideas" name="ideas" value="yes" checked aria-describedby="h-ideas"><label for="f-ideas">Draw me some ideas first</label></div>
+        <p class="hint" id="h-ideas">No file? Describe it below and we'll email you three ideas to choose from, with up to three rounds of changes. An AI service reads your description and draws them, and keeps what it read for 30 days. It doesn't get your name, email or photos.</p>
+      </div>
+
       <div class="field">
         <label for="f-modelLink" id="l-modelLink">Link to the model</label>
         <p class="hint" id="h-modelLink">Please attach the file below if you can. Links often can't be downloaded here, for example MakerWorld, Amazon product pages, maker support sites (HP, Dymo, the Bambu wiki), private Google Drive or Docs links, and any page you have to sign in to. A request with only a link may take longer. A new print needs a link or a model file.</p>
@@ -153,8 +158,9 @@
       </div>
 
       <div class="field">
-        <label for="f-notes">Notes</label>
-        <textarea id="f-notes" name="notes" rows="4" maxlength="2000" aria-describedby="e-notes"></textarea>
+        <label for="f-notes"><span id="l-notes">Notes</span> <span id="r-notes" class="req-mark" hidden>required</span></label>
+        <p class="hint" id="h-notes" hidden>What should it show or do? Put words in quotes, exactly as they should look.</p>
+        <textarea id="f-notes" name="notes" rows="4" maxlength="2000" aria-describedby="h-notes e-notes"></textarea>
         <p id="e-notes" class="field-error" hidden></p>
       </div>
 
