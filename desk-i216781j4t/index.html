@@ -25,8 +25,8 @@
 </header>
 
 <main id="main" class="wrap">
-  <h1>Ask for a 3D print</h1>
-  <p class="lede">Free prints for people Brian knows. Tell us what you need and you'll get a private link to follow it until it's ready to pick up.</p>
+  <h1>Ask for a 3D print, sticker or vinyl</h1>
+  <p class="lede">Free prints, stickers and vinyl for people Brian knows. Tell us what you need and you'll get a private link to follow it until it's ready to pick up.</p>
 
   <section id="gate" class="card" aria-labelledby="gate-h">
     <h2 id="gate-h">Enter the PIN</h2>
@@ -59,13 +59,32 @@
       <fieldset id="g-kind" class="field" aria-describedby="e-kind">
         <legend>What kind of request? <span class="req-mark">required</span></legend>
         <div class="choices">
-          <div class="choice"><input type="radio" id="f-kind-0" name="kind" value="new print"><label for="f-kind-0">Something new</label></div>
+          <div class="choice"><input type="radio" id="f-kind-0" name="kind" value="new print"><label for="f-kind-0">A new 3D print</label></div>
+          <div class="choice"><input type="radio" id="f-kind-4" name="kind" value="cut"><label for="f-kind-4">Stickers or vinyl</label></div>
           <div class="choice"><input type="radio" id="f-kind-1" name="kind" value="reprint"><label for="f-kind-1">Another copy of something</label></div>
           <div class="choice"><input type="radio" id="f-kind-2" name="kind" value="fix"><label for="f-kind-2">Something broke or needs fixing</label></div>
           <div class="choice"><input type="radio" id="f-kind-3" name="kind" value="other"><label for="f-kind-3">Just a question</label></div>
         </div>
         <p id="e-kind" class="field-error" hidden></p>
       </fieldset>
+
+      <div id="g-cut" hidden>
+        <fieldset id="g-craft" class="field" aria-describedby="h-craft">
+          <legend>Which one?</legend>
+          <div class="choices">
+            <div class="choice"><input type="radio" id="f-craft-0" name="craft" value="sticker"><label for="f-craft-0">Printed stickers</label></div>
+            <div class="choice"><input type="radio" id="f-craft-1" name="craft" value="vinyl"><label for="f-craft-1">Vinyl decal</label></div>
+            <div class="choice"><input type="radio" id="f-craft-2" name="craft" value="ironon"><label for="f-craft-2">Iron-on for fabric</label></div>
+            <div class="choice"><input type="radio" id="f-craft-3" name="craft" value="unsure" checked><label for="f-craft-3">Not sure, you pick</label></div>
+          </div>
+          <p class="hint" id="h-craft">Printed stickers can be any picture in full color. Vinyl is cut from solid colors, so it suits words and simple shapes.</p>
+        </fieldset>
+        <div class="field">
+          <label for="f-surface">What will it go on?</label>
+          <p class="hint" id="h-surface">For example a mug, a car window, a planner or a T-shirt.</p>
+          <input id="f-surface" name="surface" type="text" maxlength="100" autocomplete="off" aria-describedby="h-surface">
+        </div>
+      </div>
 
       <div class="field">
         <label for="f-title">Title <span class="req-mark">required</span></label>
@@ -75,7 +94,7 @@
       </div>
 
       <div class="field">
-        <label for="f-modelLink">Link to the model</label>
+        <label for="f-modelLink" id="l-modelLink">Link to the model</label>
         <p class="hint" id="h-modelLink">Please attach the file below if you can. Links often can't be downloaded here, for example MakerWorld, Amazon product pages, maker support sites (HP, Dymo, the Bambu wiki), private Google Drive or Docs links, and any page you have to sign in to. A request with only a link may take longer. A new print needs a link or a model file.</p>
         <input id="f-modelLink" name="modelLink" type="url" inputmode="url" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://" aria-describedby="h-modelLink e-modelLink">
         <p id="e-modelLink" class="field-error" hidden></p>
@@ -90,7 +109,7 @@
       </div>
 
       <div class="field" id="g-photos">
-        <label for="f-photos">Photos</label>
+        <label for="f-photos" id="l-photos">Photos</label>
         <p class="hint" id="h-photos">Up to 3, for example of the broken part. We make them smaller on your device before sending.</p>
         <input id="f-photos" name="photoFiles" type="file" accept="image/*" multiple aria-describedby="h-photos h-photos-left e-photos">
         <p id="h-photos-left" class="hint"></p>
