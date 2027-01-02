@@ -103,6 +103,8 @@
             "round": 1,
             "changesLeft": 3,
             "pick": null,
+            "canPick": false,
+            "closed": false,
             "sets": []
           }
         }
@@ -154,6 +156,8 @@
             "round": 1,
             "changesLeft": 3,
             "pick": null,
+            "canPick": true,
+            "closed": false,
             "sets": [
               {
                 "round": 1,
@@ -291,6 +295,8 @@
             "round": 2,
             "changesLeft": 2,
             "pick": null,
+            "canPick": false,
+            "closed": false,
             "sets": [
               {
                 "round": 1,
@@ -319,7 +325,8 @@
                 ]
               }
             ]
-          }
+          },
+          "applied": true
         }
       },
       "stub": {
@@ -374,6 +381,8 @@
             "round": 2,
             "changesLeft": 2,
             "pick": null,
+            "canPick": true,
+            "closed": false,
             "sets": [
               {
                 "round": 1,
@@ -481,6 +490,8 @@
             "round": 1,
             "changesLeft": 3,
             "pick": "1.2",
+            "canPick": false,
+            "closed": false,
             "sets": [
               {
                 "round": 1,
@@ -509,7 +520,8 @@
                 ]
               }
             ]
-          }
+          },
+          "applied": true
         }
       },
       "stub": {
@@ -557,6 +569,8 @@
             "round": 1,
             "changesLeft": 3,
             "pick": "1.2",
+            "canPick": false,
+            "closed": false,
             "sets": [
               {
                 "round": 1,
@@ -637,6 +651,8 @@
             "round": 1,
             "changesLeft": 3,
             "pick": null,
+            "canPick": false,
+            "closed": false,
             "sets": [
               {
                 "round": 1,
@@ -665,7 +681,8 @@
                 ]
               }
             ]
-          }
+          },
+          "applied": true
         }
       },
       "stub": {
@@ -713,6 +730,8 @@
             "round": 1,
             "changesLeft": 3,
             "pick": null,
+            "canPick": false,
+            "closed": false,
             "sets": [
               {
                 "round": 1,
@@ -791,6 +810,8 @@
             "round": 1,
             "changesLeft": 3,
             "pick": null,
+            "canPick": true,
+            "closed": false,
             "sets": [
               {
                 "round": 1,

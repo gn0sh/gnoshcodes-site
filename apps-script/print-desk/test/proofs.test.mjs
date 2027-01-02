@@ -99,10 +99,10 @@ test('only the owner can save a key or switch ideas; the key never shows up anyw
 test('setup with a key adds the columns once and changes nothing the second time', () => {
   const h = desk();
   const headers = () => h.sheet('tickets').getRange(1, 1, 1, h.sheet('tickets').getLastColumn()).getValues()[0];
-  assert.equal(headers().length, 43);
+  assert.equal(headers().length, 44);
   assert.equal(h.fn('setup')(), 0);
   assert.equal(h.fn('saveAiKey')(FAKE_AI_KEY).ok, false, 'nobody signed in');
-  assert.equal(headers().length, 43);
+  assert.equal(headers().length, 44);
   assert.ok(h.sheet('proofs'));
 });
 
@@ -114,7 +114,7 @@ test('the whole way: ask, three proofs, an email, a change, approval, and Ready 
   const t = makeTicket(h, STICKER);
   assert.equal(row(h, t).proof_state, 'drawing');
   let p = get(h, t).data.proofs;
-  assert.deepEqual({ ...p, sets: p.sets.length }, { state: 'drawing', kind: 'sticker', round: 1, changesLeft: 3, pick: null, sets: 0 });
+  assert.deepEqual({ ...p, sets: p.sets.length }, { state: 'drawing', kind: 'sticker', round: 1, changesLeft: 3, pick: null, canPick: false, closed: false, sets: 0 });
   assert.equal(h.claude.calls.length, 0, 'the person never waits for Claude');
 
   tick(h);
@@ -158,7 +158,7 @@ test('the whole way: ask, three proofs, an email, a change, approval, and Ready 
   assert.ok([...h.drive.files.values()].some((f) => f.name === 'APPROVED idea 2-1.svg'));
   tick(h, 61);
   const body = digests(h).at(-1).body;
-  assert.match(body, /READY TO MAKE[\s\S]*set 2 idea 1, "Mug By The Stack", 76 x 64 mm/);
+  assert.match(body, /READY TO MAKE[\s\S]*set 2 idea 1, 76 x 64 mm\n {4}Its name, from the AI:\n {4}> Mug By The Stack\n/);
   assert.ok(!/Requester replies/.test(body), 'a change round is nothing for Brian to do');
   const before = digests(h).length;
   tick(h, 61);
@@ -317,7 +317,7 @@ test("Brian's own status stays his; a closed ticket's ideas are left alone", () 
 
 test('flagged or declined: straight to Brian with the reason, and a short email to the person', () => {
   for (const [answer, why] of [
-    [{ flag: 'This asks for a <team> logo.' }, /The AI passed this one to you: "This asks for a team logo\."/],
+    [{ flag: 'This asks for a <team> logo.' }, /The AI passed this one to you\.\n {4}The AI says:\n {4}> This asks for a team logo\./],
     [{ stop: 'refusal' }, /Claude declined to draw this one\./],
   ]) {
     const h = desk();
@@ -363,14 +363,17 @@ test('a failed set is tried once more without costing a round; twice goes to Bri
 test('Claude unreachable or busy: it just asks again later; a turned-away key tells Brian', () => {
   const h = desk();
   const t = makeTicket(h, STICKER);
+  const sets = () => JSON.parse(h.props.api.getProperty('DAY_COUNTERS')).proofSets;
   h.claude.down = true;
   tick(h);
-  tick(h);
   h.claude.down = false;
-  h.claude.next({ http: 529 });
   tick(h);
+  assert.equal(h.claude.calls.length, 1, 'no clear answer: not asked again for an hour, in case it was taken');
+  assert.equal(sets(), 1);
+  h.claude.next({ http: 529 });
+  tick(h, 61);
   assert.equal(row(h, t).proof_state, 'drawing');
-  assert.equal(JSON.parse(h.props.api.getProperty('DAY_COUNTERS')).proofSets, 0, 'not counted against the day');
+  assert.equal(sets(), 1, 'busy is a clear no, so that one is not counted');
   tick(h);
   tick(h);
   assert.equal(row(h, t).proof_state, 'waiting');

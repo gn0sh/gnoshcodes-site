@@ -20,15 +20,16 @@ const PROOF_MAX_CHARS = 14000;
 /** Thickens lines that are a little too thin (down to half the limit), so a good drawing isn't thrown away for one hairline. */
 function proofMend(svg, kind) {
   const rule = PROOF_RULES[kind];
-  if (typeof svg !== 'string' || !rule) return svg;
-  return svg.replace(/(\sstroke-width\s*=\s*)(["'])(\d*\.?\d+)\2/g, function (all, head, quote, v) {
+  if (typeof svg !== 'string' || !rule || svg.length > PROOF_MAX_CHARS) return svg;
+  return svg.replace(/([ \t\r\n]stroke-width[ \t\r\n]*=[ \t\r\n]*)(["'])(\d*\.?\d+)\2/g, function (all, head, quote, v) {
     return Number(v) < rule.thin && Number(v) >= rule.thin / 2 ? head + quote + rule.thin + quote : all;
   });
 }
 
 /**
  * Every drawing passes here before it is saved and again before it is shown. Only a short list of tags and settings is allowed: no
- * scripts, styles, links, images, references or comments. Returns {bad: [plain reasons], size: 'W x H' in mm, colors, words}.
+ * scripts, styles, links, images, references or comments. Spaces are the four XML knows, never \s: a browser reads the others as part of
+ * a name. Returns {bad: [plain reasons], size: 'W x H' in mm, colors, words}.
  */
 function proofCheck(svg, kind) {
   const rule = PROOF_RULES[kind];
@@ -37,8 +38,19 @@ function proofCheck(svg, kind) {
   const say = function (text) {
     if (bad.indexOf(text) < 0) bad.push(text);
   };
-  const re = /<(\/?)([A-Za-z][\w:-]*)((?:\s+[\w:-]+\s*=\s*(?:"[^"<>]*"|'[^'<>]*'))*)\s*(\/?)>/g;
+  const blank = function (text) {
+    return !/[^ \t\r\n]/.test(text);
+  };
+  // Characters XML has no place for, typed or as a code: they would break the picture, or hide something in it.
+  if (/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u.test(svg)) say('a character');
+  svg.replace(/&#(?:x([0-9A-Fa-f]{1,5})|(\d{1,5}));/g, function (all, hex, dec) {
+    const n = hex ? parseInt(hex, 16) : Number(dec);
+    if (n !== 9 && n !== 10 && n !== 13 && (n < 32 || (n > 0xd7ff && n < 0xe000) || n === 0xfffe || n === 0xffff)) say('a character');
+    return all;
+  });
+  const re = /<(\/?)([A-Za-z][\w:-]*)((?:[ \t\r\n]+[\w:-]+[ \t\r\n]*=[ \t\r\n]*(?:"[^"<>]*"|'[^'<>]*'))*)[ \t\r\n]*(\/?)>/g;
   const stack = [];
+  const frames = []; // beside stack: {moved: a transform here or further out, font: the font size that applies}
   const colors = [];
   const words = [];
   let box = '';
@@ -51,7 +63,7 @@ function proofCheck(svg, kind) {
     const between = svg.slice(end, m.index);
     end = re.lastIndex;
     if (/[<>]/.test(between)) say('something that is not a plain tag');
-    if (between.trim()) {
+    if (!blank(between)) {
       const inside = stack[stack.length - 1];
       if (inside !== 'text' && inside !== 'tspan') say('loose text');
       else words.push(between.trim());
@@ -63,7 +75,8 @@ function proofCheck(svg, kind) {
       continue;
     }
     if (m[1]) {
-      if (m[3].trim() || m[4] || stack.pop() !== tag) say('tags do not match');
+      frames.pop();
+      if (!blank(m[3]) || m[4] || stack.pop() !== tag) say('tags do not match');
       continue;
     }
     if (!stack.length) {
@@ -71,7 +84,8 @@ function proofCheck(svg, kind) {
       if (tag !== 'svg' || roots > 1) say('must be one drawing');
     } else if (tag === 'svg') say('a drawing inside a drawing');
     const seen = [];
-    const settings = /([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+    const set = {};
+    const settings = /([\w:-]+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/g;
     let a;
     while ((a = settings.exec(m[3]))) {
       const k = a[1];
@@ -82,6 +96,7 @@ function proofCheck(svg, kind) {
         say('setting ' + k.slice(0, 20));
         continue;
       }
+      set[k] = v;
       if (k === 'xmlns' ? tag !== 'svg' || v !== PROOF_SVG_NS : /url|script|[:&\\]/i.test(v)) say('value of ' + k);
       if (k === 'viewBox') {
         if (tag !== 'svg' || box) say('value of viewBox');
@@ -96,14 +111,33 @@ function proofCheck(svg, kind) {
         if (!/^\d*\.?\d+$/.test(v)) say('value of stroke-width');
         else thin = Math.min(thin, Number(v));
       }
-      if (k === 'id') {
-        if (v === 'cut') cuts += 1;
-        else say('an id');
-      }
+      if (k === 'font-size' && !/^\d*\.?\d+$/.test(v)) say('value of font-size');
+      if (k === 'id' && v !== 'cut') say('an id');
     }
-    if (!m[4]) stack.push(tag);
+    const out = frames[frames.length - 1] || { moved: false, font: null };
+    const here = { moved: out.moved || set.transform !== undefined, font: set['font-size'] === undefined ? out.font : Number(set['font-size']) };
+    if (set.id === 'cut') {
+      cuts += 1;
+      // The blade follows this one: a real shape, exactly where it is drawn.
+      if (here.moved || ['path', 'rect', 'circle', 'ellipse'].indexOf(tag) < 0 || (tag === 'path' && !/\d/.test(set.d || ''))) say('the cut line');
+    }
+    // Words nobody could see on the picture. Inside a transform this can't be told simply; the digest shows Brian every word anyway.
+    if ((tag === 'text' || tag === 'tspan') && !here.moved) {
+      const sheet = box.split(' ').map(Number);
+      const off = function (v, max) {
+        return String(v === undefined ? '' : v).split(/[ ,\t\r\n]+/).some(function (x) {
+          return x !== '' && (Number(x) < 0 || Number(x) > max);
+        });
+      };
+      if (off(set.x, sheet[2]) || off(set.y, sheet[3])) say('words off the sheet');
+      if (here.font !== null && here.font < 1) say('words too small');
+    }
+    if (!m[4]) {
+      stack.push(tag);
+      frames.push(here);
+    }
   }
-  if (stack.length || svg.slice(end).trim() || !roots) say('not a complete drawing');
+  if (stack.length || !blank(svg.slice(end)) || !roots) say('not a complete drawing');
   const size = /^0 0 (\d{1,3}(?:\.\d{1,3})?) (\d{1,3}(?:\.\d{1,3})?)$/.exec(box);
   if (!size) say('no size');
   else if (Number(size[1]) > 400 || Number(size[2]) > 400 || Number(size[1]) < 10 || Number(size[2]) < 10) say('size');
