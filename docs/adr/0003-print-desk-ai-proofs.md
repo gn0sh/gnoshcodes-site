@@ -19,7 +19,7 @@ This feature sends some of it to an AI service and shows that service's output o
    image, never as page content. AI text is cut to one plain line and never goes into an email to a requester.
 4. **Nothing is made on the AI's word.** The requester approves with two clicks; Brian still makes every job.
 5. **Spending is bounded four ways:** at most four sets a ticket, 12 sets a day, a token limit per set, and a monthly limit Brian sets on the key's
-   own workspace. The code never buys anything.
+   own workspace. An ask without a clear answer counts as taken. The code never buys anything.
 6. **Off means as before.** Without a key, or switched off, no columns, tab, actions, form choice or calls exist or run.
 
 ## Alternatives considered
@@ -32,9 +32,11 @@ This feature sends some of it to an AI service and shows that service's output o
   sent from Brian's address.
 
 ## Consequences
-- The service keeps what it is sent for 30 days under its own terms. The form says so.
-- Someone can still type a name or an address into the description; that text is sent as typed.
+- The service may keep what it is sent for a while, under its own terms. The form says so without naming a number of days, because nobody here has
+  checked Anthropic's own page for it.
+- Someone can still type a name or an address into the description; that text is sent as typed. The form and the change box ask them not to.
 - A new secret (`AI_KEY`) lives in Script Properties, with the same rules as the PIN: owner-only dialog, never logged or returned.
 - `script.external_request` already covers the call, so the scope list is unchanged.
 - Cost, waiting time and quality through the real service are unmeasured until Brian saves a key and sends a first ticket.
-- Needs a security review before Brian deploys it.
+- Code review and security review of 2027-01-02: every finding fixed, with a test each (`test/proofs-review.test.mjs`, `test/proof-check-review.test.mjs`,
+  `test-e2e/proofs.e2e.mjs`).

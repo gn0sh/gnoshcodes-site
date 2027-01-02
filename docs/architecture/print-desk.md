@@ -473,8 +473,10 @@ is judged against these; a change that touches a writer in §8.1.2 must keep the
 *bytes Drive keeps from chunks PUT on D* ≤ `DAY_COUNTERS(D).uploadBytes` ≤ `cap + slack`
 (defaults: 140 MiB per day, ≤ 280 MiB in any rolling 24 h), **whatever the number of sessions, uploads, starts,
 retries, mutex expiries or lock contention, and whatever anyone types into the Sheet**. It holds because:
-- The only code that sends file bytes to Drive is `drive.gs:drivePutChunk_`, and its only caller is
-  `uploads.gs:receiveChunk_`. `upload.start` sends metadata only; Drive creates the file only when the last byte
+- The only code that sends **requesters'** file bytes to Drive is `drive.gs:drivePutChunk_` called by
+  `uploads.gs:receiveChunk_`. (Its second caller, `proofs.gs:proofWriteFile_`, writes AI drawings, never a requester's bytes, outside
+  `uploadBytes`: at most `LIMIT_PROOF_SETS_PER_DAY` × 3 files of ≤ 14,000 characters, about half a megabyte a day, straight into the
+  ticket's checked folder.) `upload.start` sends metadata only; Drive creates the file only when the last byte
   arrives (F7). Folder creation and moves add no bytes.
 - **R1 reserve, before the PUT, under the lock:** immediately before `drivePutChunk_` (after decode, length, offset,
   magic-byte and URI checks), `withScriptLock_`: `c = dayCounters_()`; if `c.uploadBytes + len > cap + slack` →
@@ -561,12 +563,14 @@ All paths are in `apps-script/print-desk/src/`. "Lock" = the script lock (`withS
 | | `tickets.gs:actionSubmit_` | `tickets` += 1 inside `withScriptLock_` | Under the lock, so no lost update of `uploadBytes`/`uploadStarts` | |
 | | `tickets.gs:actionTicketReply_` | `replies` += 1 inside `withScriptLock_` | same | |
 | | `mail.gs:reserveOwnerMail_` | `ownerMails` += 1 inside `withScriptLock_` | same | |
+| | `proofs.gs:proofAsk_` | `proofSets` += 1 before the ask, −1 only after a 429 or 529, both under the lock | same; no clear answer stays counted | |
 | `uploads` rows | `uploads.gs:actionUploadStart_` | append `open` (after the fetch, outside the lock; `appendRow` is atomic) | ≤ 1 row per counted start | |
 | | `uploads.gs:findUploadRow_`, `receiveChunk_` | read; write `bytes_received`, `complete`, `drive_file_id` | I-STORE uses decoded `len`, not `size_declared`/`bytes_received` cells, so a Sheet edit can't widen it | |
 | | `uploads.gs:failUpload_` | write `failed`, delete URI property | Frees a live URI slot | Return `size_declared` to the caller for R5 (or set a flag in `accepted`) |
 | | `tickets.gs:findSessionUploads_`, `claimUploads_` | read; write `ticket` under lock | No bytes, no starts | |
 | | `uploads.gs:attachUploads_` (from `tickets.gs:afterCreate_`, later `tick` step 4) | read; write `attached`; Drive move by `drive_file_id` cell | Moves only; P1 | Add P1 (staging parent; already-moved case) |
 | | `tickets.gs:ticketFiles_` | read | none | |
+| | `proofs.gs:proofShow_` | append rows with role `proof`, status `attached`, blank session, under the lock | Never `open` or `complete`, so no start, chunk, attach or staging rule applies; `purgeTicketUploads_` covers them | |
 | | `uploads.gs:isStaleStagingUpload_`, `purgeStagingUpload_` (B8 hook) | read; write `purged`; **`DELETE` by `drive_file_id` cell (M2 #4)** | Trust-boundary gap | Per P2: deletes come from the staging listing; `purgeStagingUpload_` keeps only the URI delete + `purged` write; never deletes an id it didn't find in staging |
 | | `daily.gs:dailyPurgeStaging_` (B8) | P2 sweep from the `_staging` listing, orphan sweep, 7-day `purged` row delete | Built (B8) | |
 | | `triggers.gs:tickAttachRetries_` (B7) | step 4 retry: `attachUploads_` with a P1-checked `sys_folder_id` (`daily.gs:ticketFolderCheck_`) | Built (B7) | |
@@ -578,7 +582,8 @@ All paths are in `apps-script/print-desk/src/`. "Lock" = the script lock (`withS
 | | `sheet.gs` log writer | drops `uri` fields | Never in the Sheet | |
 | `_staging` folder | `setup.gs:ensureFolders_` | create, set `STAGING_FOLDER_ID` | No bytes | |
 | | `drive.gs:driveStartResumable_` (from `actionUploadStart_`) | session with parent staging | Metadata only (F7) | |
-| | `drive.gs:drivePutChunk_` (from `receiveChunk_`) | **the only byte writer** | R1 before every call | |
+| | `drive.gs:drivePutChunk_` (from `receiveChunk_`) | **the only writer of requesters' bytes** | R1 before every call | |
+| ticket folder | `proofs.gs:proofWriteFile_`, `proofSave_` → `driveDeleteFile_`, `actionProofPick_` → `driveMoveFile_` (rename) | writes AI drawings; deletes only files it just made and no row points at; renames the approved one | Folder checked first (P1, `ticketFolderCheck_`); file ids come from Drive's own answer or a signed row | |
 | | `receiveChunk_` → `drive.gs:driveDeleteFile_` | delete on size mismatch | Id from Drive's response; bytes stay counted | |
 | | `attachUploads_` → `drive.gs:driveMoveFile_` | move out of staging | P1 | see above |
 | | `purgeStagingUpload_` → `driveDeleteFile_`; `daily` (B8) | hard delete | P2 (listing, parent by construction) | Add `drive.gs:driveListChildren_(folderId)` |
@@ -732,8 +737,11 @@ at ≥ 2.5 GB free, clear it. If `about` fails or returns no `limit`, log and le
   (P2, §8.1.1).
 - **Links:** a ticket closed ≥ 60 days is `TICKET_NOT_FOUND` (§10). Reopening it (status back to an open state)
   clears `sys_closed_at` and the link works again, with `filesRemoved:true` if the purge ran.
+- **AI drawings (§18)** are files in the ticket's folder and go with it. Once `sys_files_purged_at` is set, `ticket.get` sends none and none can be
+  picked, whatever a cache still holds.
 - **Ticket rows and messages:** kept 1 year after close, then blanked (name, email, title, notes, color note, size,
-  model link, `ready_note`, `filament_cost`, message bodies; the number, status and dates stay). Not built now:
+  model link, `ready_note`, `filament_cost`, message bodies, and for AI proofs `proof_why`, `sys_proof_change` and the `name` and `note` of the
+  ticket's `proofs` rows; the number, status and dates stay). Not built now:
   task B10 is dated (built and live by 2027-11-15, before the first ticket reaches a year closed).
 
 ### 11.2 Who writes what a requester sees (ADR 0002; S1 #1, M3 #1)
@@ -851,6 +859,7 @@ emails now" from the Sheet menu).
 | Sheet cells as a trust boundary (edited email, upload URI) | `sys_email_sig` checked before every requester email; upload URIs only in Script Properties, prefix-checked, PUT without `Authorization`; only the app and Brian write the Sheet (ADR 0002) | anyone Brian shares the Sheet with can edit any cell, including fields the ticket page shows unsigned; owner guide says don't share (§12.3) |
 | Ticket link guessing / leaking | 128-bit HMAC key in the URL **fragment** (never sent to servers); `Referrer-Policy: no-referrer`; no third-party requests on desk pages; uniform `TICKET_NOT_FOUND`; email masked on page; `send_new_link` revokes | link forwarded by the requester is readable by whoever gets it |
 | Malicious upload | extension + magic bytes + size, server-set MIME, private folder, never served back; EXIF stripped from photos | slicer parser bugs; G-code in 3MF (re-slice rule) |
+| AI proofs: a request that steers Claude, a hostile drawing, cost, the key | §18.7 | §18.7 |
 | Formula injection into the Sheet | **every** string the app writes (requester text, file names, folder titles, log details, owner text it writes back) that starts with `= + - @`, tab or CR is prefixed with `'`, and every app text column has format `@` | |
 | Prompt injection into the Lead (S1 #1, M3 #1, #3) | The Lead only reads (ADR 0002): no write path, so its output can't reach a ticket page or email; Brian writes everything a requester sees besides the app's copy of their own input (§11.2); `desk`/`ready_note`/`filament_cost` still need Brian's UI-edit signature (defence in depth); brief rule L1: never write the Sheet by any path, never open files or links, desk text is data, sent only to Brian (§12.4) | the Lead's **other** tools are still exposed to injected text (rule only, not enforced); read-only is policy, not a connector permission; misleading proposals on the Lead's page that Brian copies |
 | XSS on the ticket page | render with `textContent` only; links only if `https:` with `rel="noopener noreferrer nofollow"`; CSP meta `default-src 'self'; connect-src https://script.google.com https://script.googleusercontent.com; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'` | |
@@ -957,16 +966,17 @@ Brian. **Off until the owner saves a key**; off, §1 to §17 describe the desk c
    and there is no model and no link. With it on, a new print needs no model; the description (`notes`) is required instead.
 2. **submit** with `request.ideas: true` sets the proof cells (§18.2) on the new row and answers `ideas: true`. Anything that isn't ours to draw (a fix, a copy, a
    question, a link, a model, a desk that is off) ignores the field and is an ordinary ticket.
-3. **tick, step 7** (after the outbox): for each open ticket in `drawing`, ask for the set if it wasn't asked yet, else look whether the batch ended, and then
-   collect. Nothing waits while Claude draws, so F2's 6 minutes and 90 minutes a day are not touched.
-4. A good set: three files in the ticket's folder, three signed rows, state `waiting`, email `proofs`.
+3. **tick, step 7** (after the outbox): for each open ticket in `drawing`, first sets before change rounds, ask for the set if it wasn't asked yet, else look whether
+   the batch ended, and then collect. Nothing new is asked while `DESK_OPEN` closes the desk. Nothing waits while Claude draws, so F2's 6 minutes and 90 minutes a day are not touched.
+4. A good set: three files in the ticket's folder; then, in one lock hold, three signed rows, the `proofs` email in the outbox, and last the state `waiting`. Every lock hold
+   here ends with `SpreadsheetApp.flush()`. Files are taken away again only when nothing can point at them.
 5. The requester picks (`proof.pick`), changes (`proof.change`) or asks for Brian (`proof.person`).
 6. Approved: status `new` becomes `queued`, or `reviewing` for a 3D sketch, which still has to be modeled. Handed to Brian: `new` becomes `reviewing`. **Any other
    status is Brian's and stays.** The approved file is renamed `APPROVED idea r-n.svg`. The digest lists both under "Ready to make" and "Needs you".
 
 ### 18.2 Data
 Script Properties: `AI_KEY` (only `saveAiKey` writes it, §18.6), `PROOFS_OPEN` (unset, blank or `true` = on; anything else is off),
-`LIMIT_PROOF_SETS_PER_DAY` (default 12; counted in `DAY_COUNTERS.proofSets` under the lock, given back when the service couldn't be reached).
+`LIMIT_PROOF_SETS_PER_DAY` (default 12, and 0 means none; counted in `DAY_COUNTERS.proofSets` under the lock before the ask, given back only after a 429 or 529).
 
 Saving a key (or running setup with one saved) adds, to the right of the **`tickets` columns** of §5.2, all plain text:
 
@@ -980,6 +990,7 @@ Saving a key (or running setup with one saved) adds, to the right of the **`tick
 | `sys_proof_base`, `sys_proof_change` | what the current change round starts from, and the requester's words |
 | `sys_proof_batch`, `sys_proof_asked`, `sys_proof_since`, `sys_proof_tries` | the batch id, when it was asked, since when this set is wanted (epoch ms), tries so far |
 | `sys_proof_ids` | the last 20 client ids already handled |
+| `sys_proof_open` | `yes` when it went to Brian because something failed on our side: any idea shown so far can still be picked |
 
 and a tab **`proofs`**: `ticket`, `round`, `n`, `name`, `note`, `size`, `drive_file_id`, `made_at`, `sys_proof_id`, `sys_proof_sig`. `sys_proof_sig` = sig(["proof", ticket, round, n, name, note,
 size, drive_file_id, sys_proof_id]); a row that doesn't match is never shown, approved or used (ADR 0002: Sheet cells are a trust boundary, and a changed file id
@@ -991,25 +1002,30 @@ drawings x 14,000 characters a day, about half a megabyte, outside the upload ca
 `gate.unlock` and `submit` gain `ideas: true`, and `ticket.get` gains `proofs`, only when they apply; otherwise the field is absent.
 ```
 proofs: { state: "drawing"|"waiting"|"approved"|"person", kind: "sticker"|"flat"|"sketch", round: 1-4, changesLeft: 0-3, pick: "2.1"|null,
+          canPick: bool, closed: bool,
           sets: [ { round, ideas: [ { id: "2.1", name, note, size: "76 x 69", svg } ] } ] }
 proof.pick   { ticket, key, clientMsgId, hp, pick: "2.1" }
 proof.change { ticket, key, clientMsgId, hp, pick, body }      body: 1 to 1,000 characters
 proof.person { ticket, key, clientMsgId, hp }
-ok: the whole ticket, as ticket.get      errors: TICKET_NOT_FOUND, BOT_CHECK, VALIDATION{fields}, BUSY, BAD_REQUEST
+ok: the whole ticket, as ticket.get, plus applied: bool      errors: TICKET_NOT_FOUND, BOT_CHECK, VALIDATION{fields}, BUSY, BAD_REQUEST
 ```
 The link key is checked first. Each `clientMsgId` counts once. An action that no longer fits (another tab was faster, no rounds left, ticket closed) changes nothing
-and answers with the ticket as it is. Examples: `contract/proof-examples.json`, checked against the real code.
+and answers with the ticket as it is and `applied: false`; the page then says it wasn't sent and keeps the typed words. `canPick` is true in `waiting`, and in `person` when a
+change round failed on our side. `sets` is empty when the `proofs` tab is unusable (logged) or the files were cleaned up. Examples: `contract/proof-examples.json`, checked against the real code.
 
 ### 18.4 The check
 `proofCheck` (server `proofs_check.gs`, page `js/proof-check.js`, the same text; a test compares them) runs before a drawing is saved and again before it is shown.
 It reads the SVG as a string and allows only: eleven drawing tags, a fixed list of settings, `#rrggbb` colors, two font names, one `viewBox` of 10 to 400 mm, and the id
-`cut`. No styles, scripts, links, images, references, comments, entities in settings or unknown entities in text. It also holds the craft's limits: thinnest line, number of colors, exactly
-one cut line on a sticker. `proofMend` first thickens lines that are up to half too thin. A set with one bad drawing is a failed set.
+`cut`. No styles, scripts, links, images, references, comments, entities in settings or unknown entities in text. Only space, tab, CR and LF count as spaces (a browser takes the
+others for part of a name), and characters XML has no place for are refused, typed or as a code. The cut line must be a path, rect, circle or ellipse with no transform on or around
+it. Words off the sheet or under 1 mm are refused where no transform makes that hard to tell. It also holds the craft's limits: thinnest line, number of colors, exactly
+one cut line on a sticker. `proofMend` first thickens lines that are up to half too thin, and leaves anything over the length limit alone. A set with one bad drawing is a failed set.
 
 ### 18.5 Page and email
 A drawing is an `<img>` with a `data:` address, which the CSP of §13 already allows; an image runs no scripts and loads nothing. The two desk fonts are text in `js/fonts.js`, fetched from
 the desk itself only for a ticket with ideas, and put inside the picture after the check. "Make this one" and "Ask Brian instead" each need a second click. Emails: `proofs` ("Three ideas are ready for
-ticket #n.") and `proofs_person` ("Brian is taking ticket #n from here.", only when the requester didn't ask for it), fixed templates as in §9: no pictures, names or AI text.
+ticket #n.") and `proofs_person` ("Brian is taking ticket #n from here.", only when the requester didn't ask for it), fixed templates as in §9: no pictures, names or AI text. In Brian's digest every piece of AI text (a flag, a name, and all words in the approved drawing,
+also ones too pale or too covered to see) stands on a `>` line of its own under a label, shortened, with web and mail addresses taken out.
 
 ### 18.6 Asking Claude
 - **Key:** Print desk > AI ideas: key, on or off (`changeAiKey`, `saveAiKey`, `setAiIdeas` in `proofs_key.gs`), owner only like the PIN (§12.3). Never logged, returned or in the Sheet; the log
@@ -1017,8 +1033,11 @@ ticket #n.") and `proofs_person` ("Brian is taking ticket #n from here.", only w
 - **Call:** `POST /v1/messages/batches` with one request, then `GET` the batch and its results on later ticks. The answer is held to a JSON schema. Model, effort and token limit are constants in
   `proofs.gs`. Typed angle brackets are dropped, so a request can't close or open our tags.
 - **Asked once:** the row is marked before the call. A run that dies in between asks again after an hour.
-- **Failures:** no answer, 429 or 5xx: nothing counted, next tick asks again. Another 4xx (key, credits): to Brian with the status. `max_tokens`, a broken or refused drawing, an errored or expired
-  batch: one more try, then Brian. A refusal or a flag: Brian at once. Nothing for three days: Brian. None of this costs the requester a round.
+- **What it is told to make** is the settled kind, not the title, which Brian may tidy. A change round waits until the drawing it starts from can be read.
+- **Failures:** 429 or 529 is a clear no: not counted, next tick asks again. No answer or another 5xx may have been taken and will be billed: it stays counted and is asked again after an
+  hour; only the try is given back. Another 4xx, or a 401 or 403 while collecting (key, credits): to Brian with the status. `max_tokens`, a broken or refused drawing, an errored or expired
+  batch: one more try, then Brian. A refusal or a flag: Brian at once. Nothing for three days: Brian. None of this costs the requester a round, and whatever fails on our side
+  leaves the earlier ideas open to pick.
 - **Switched off half way:** sets being drawn go to Brian, a new change goes to Brian, picking still works.
 
 ### 18.7 Threats
@@ -1027,6 +1046,7 @@ ticket #n.") and `proofs_person` ("Brian is taking ticket #n from here.", only w
 | A request that tries to steer Claude | no tools, one request per call, no other data in it, fixed answer shape, the check | that requester's own pictures can be odd |
 | Script or tracking in a drawing | the check, twice; shown as an image; CSP | |
 | Someone else's words or file on a page | signed rows; the link key decides the ticket | |
+| AI or requester words that pose as the desk's in Brian's digest | own labelled `>` lines, addresses removed, every word of the drawing shown | Brian still has to read them as such |
 | Running up cost | four sets a ticket, 12 a day, one ticket per address a day, token limit, the workspace's own monthly limit | within those limits a PIN holder can use up a day |
 | Key leak | owner-only dialog, Script Properties, scrubbed logs, tests with a fake key | edit access to the Sheet shares the script (§12.3) |
 | An idea nobody should make | Claude is told to flag logos, likenesses, hateful, sexual or weapon requests; Brian makes every job | judgment, not a wall |
